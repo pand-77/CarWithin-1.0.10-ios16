@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      pairverify_tolerance:
+        description: "同时启用 Pair-Verify 容错（旧配对记录失效时让 iOS 重新配对）"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -22,8 +27,12 @@ jobs:
           ref: v1.0.10
           path: src
 
-      - name: Apply iOS 16 patch
+      - name: Apply iOS 16 SETUP patch
         run: python3 pack/tools/apply_ios16_fix.py src
+
+      - name: Apply optional Pair-Verify tolerance
+        if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
+        run: python3 pack/tools/apply_pairverify_tolerance.py src
 
       - name: Stage CarPlay identity
         run: python3 pack/tools/stage_identity.py src
