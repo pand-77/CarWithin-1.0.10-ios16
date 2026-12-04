@@ -44,6 +44,9 @@ jobs:
       - name: Apply iOS 16 audio-declaration patch
         run: python3 pack/tools/apply_ios16_audio_formats.py src
 
+      - name: Apply timing probe
+        run: python3 pack/tools/apply_timing_probe.py src
+
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
         run: python3 pack/tools/apply_pairverify_tolerance.py src
