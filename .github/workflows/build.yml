@@ -1,0 +1,68 @@
+name: build-unsigned-ipa
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+        with:
+          path: pack
+
+      - name: Checkout upstream v1.0.10
+        uses: actions/checkout@v4
+        with:
+          repository: xmz28/CarWithin
+          ref: v1.0.10
+          path: src
+
+      - name: Apply iOS 16 patch
+        run: python3 pack/tools/apply_ios16_fix.py src
+
+      - name: Stage CarPlay identity
+        run: python3 pack/tools/stage_identity.py src
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Generate Xcode project
+        run: cd src && python3 Tools/generate_project.py
+
+      - name: Build (unsigned, arm64)
+        shell: bash
+        run: |
+          set -o pipefail
+          cd src
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            -derivedDataPath build/source 2>&1 | tee build.log | tail -n 80
+
+      - name: Package IPA
+        shell: bash
+        run: |
+          set -e
+          rm -rf out && mkdir -p out/Payload
+          cp -R src/build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
+          cd out && zip -qry ../CarWithin-1.0.10-ios16-unsigned.ipa Payload
+          cd ..
+          ls -lh CarWithin-1.0.10-ios16-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-ios16-unsigned
+          path: CarWithin-1.0.10-ios16-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: src/build.log
