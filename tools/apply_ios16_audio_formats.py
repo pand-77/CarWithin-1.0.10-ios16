@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""CarWithin 1.0.10 —— 补上 iOS 16 的「音频声明」兼容。
+"""CarWithin 1.0.10 —— 把 1.0.5( v13 ) 已经验证过的「iOS 16 音频声明 + 静默接收」搬过来。
 
-背景（A 包 1.0.5+ios16fix 的日志原文）：
-    iOS 16 兼容：音频关闭时仍在 /info 声明音频格式；iPhone 请求的音频流会被跳过，不会出声
+1.0.5 那棵树上的原文（已对真机验证过，日志有首帧）：
+    App/CarPlayInfo.swift:
+        音频 resource 无条件加入 modes（不再 if config.audioEnabled）
+        audioFormats / audioLatencies 用 do { } 无条件声明
+        注释：iOS 16：音频关闭时仍然声明音频格式。iPhone 需要看到音频资源才会请求 110 视频流，
+              实际请求到的音频流在 CarPlayMediaSession 里静默接收、不输出。
+    App/CarPlayMediaSession.swift:
+        if [100,101,102].contains(type.intValue), !audioEnabled { … 分配 data/control 两个
+        AudioDatagramPort，收下的包直接丢弃，照常回 dataPort/controlPort/streamConnectionID }
+        teardown 时 silentAudio.values.forEach { $0.data.stop(); $0.control.stop() }
 
-1.0.10 在 App 里关掉音频时，/info 会同时把 audioFormats、modes 里的音频 resource
-以及 features 里的音频能力位全部去掉。iOS 16 在配件没有声明音频时会停在媒体协商
-之前——连 SETUP(streams) 都不发，于是 RECORD 之后永远等不到视频（日志停在
-“已接受 CarPlay RECORD，正在等待视频”）。
-
-改法：能力照旧全部声明，音频是否真的出声交给媒体会话判断。
+注意：1.0.5 没有改 CarPlayInfo.features(audio:)，这里也不改，保持一致。
 """
 import io
 import os
@@ -18,19 +21,30 @@ import sys
 INFO_SWIFT = os.path.join("App", "CarPlayInfo.swift")
 MEDIA_SWIFT = os.path.join("App", "CarPlayMediaSession.swift")
 
+SILENT_BLOCK = '''                if [100, 101, 102].contains(type.intValue), !audioEnabled {
+                    guard let connectionID = stream["streamConnectionID"] as? NSNumber else {
+                        throw ProtocolError.malformed(CWL("音频 SETUP 字段"))
+                    }
+                    silentAudio[type.intValue]?.data.stop()
+                    silentAudio[type.intValue]?.control.stop()
+                    let silentData = try AudioDatagramPort(queue: queue, peerAddress: peerAddress)
+                    let silentControl = try AudioDatagramPort(queue: queue, peerAddress: peerAddress)
+                    silentData.onPacket = { _ in }
+                    silentControl.onPacket = { _ in }
+                    silentAudio[type.intValue] = (silentData, silentControl)
+                    replies.append(["type": type, "dataPort": silentData.port, "controlPort": silentControl.port,
+                                    "streamConnectionID": connectionID])
+                    onLog?(CWL("音频流 {1} 静默接收（输出关闭，端口 {2} 已分配）", [String(describing: type), String(describing: silentData.port)]))
+                    continue
+                }
+'''
+
 EDITS = [
-    (
-        INFO_SWIFT,
-        '    static func features(audio: Bool) -> UInt64 { audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00) }',
-        '    // iOS 16 在配件未声明音频能力时会停在媒体协商之前，连视频流都不请求。\n'
-        '    // 因此这里始终声明完整能力（含音频位）；是否真的出声由 CarPlayMediaSession 决定。\n'
-        '    static func features(audio: Bool) -> UInt64 { 0x615653aee2 }',
-    ),
     (
         INFO_SWIFT,
         '        var resources = [resource]\n'
         '        if config.audioEnabled { var audio = resource; audio["resourceID"] = 2; resources.append(audio) }',
-        '        // iOS 16 兼容：音频关闭时也在 modes 里保留音频资源，避免 iPhone 提前放弃协商。\n'
+        '        // iOS 16：音频 resource 无条件声明，否则 iPhone 不会请求 110 视频流。\n'
         '        var resources = [resource]\n'
         '        var audioResource = resource; audioResource["resourceID"] = 2; resources.append(audioResource)',
     ),
@@ -39,29 +53,27 @@ EDITS = [
         '        if config.audioEnabled {\n'
         '            // Wireless CarPlay requires a compressed codec for every interactive',
         '        do {\n'
-        '            // iOS 16 兼容：音频关闭时仍在 /info 声明音频格式（iPhone 请求的音频流会被跳过）。\n'
+        '            // iOS 16：音频关闭时仍然声明音频格式。iPhone 需要看到音频资源才会请求 110 视频流，\n'
+        '            // 实际请求到的音频流在 CarPlayMediaSession 里静默接收、不输出。\n'
         '            // Wireless CarPlay requires a compressed codec for every interactive',
     ),
     (
         MEDIA_SWIFT,
+        '    private var audio: [Int: CarPlayAudio] = [:]',
+        '    private var audio: [Int: CarPlayAudio] = [:]\n'
+        '    /// 音频关闭时仍然接受音频流，分配端口静默接收，收下的包直接丢弃。\n'
+        '    private var silentAudio: [Int: (data: AudioDatagramPort, control: AudioDatagramPort)] = [:]',
+    ),
+    (
+        MEDIA_SWIFT,
         '                if [100, 101, 102].contains(type.intValue), audioEnabled {',
-        '                if [100, 101, 102].contains(type.intValue) {\n'
-        '                    // iOS 16 兼容：音频关闭时也要应答音频 SETUP，否则整个 SETUP 会被判失败。',
+        SILENT_BLOCK + '                if [100, 101, 102].contains(type.intValue), audioEnabled {',
     ),
     (
         MEDIA_SWIFT,
-        '                    let microphonePort = requestsMicrophone ? (stream["dataPort"] as? NSNumber).flatMap { UInt16(exactly: $0.intValue) }.flatMap { $0 > 0 ? $0 : nil } : nil',
-        '                    let microphonePort = (audioEnabled && requestsMicrophone) ? (stream["dataPort"] as? NSNumber).flatMap { UInt16(exactly: $0.intValue) }.flatMap { $0 > 0 ? $0 : nil } : nil',
-    ),
-    (
-        MEDIA_SWIFT,
-        '                    // Keep calls and Siri on the iPhone; only intended playback goes to LAN viewers.\n'
-        '                    if let onBrowserAudio, !requestsMicrophone, !["telephony", "speechrecognition"].contains(audioType) {',
-        '                    if !audioEnabled {\n'
-        '                        // 音频关闭：照常解码但把结果丢掉，既不出声也不占用音频会话。\n'
-        '                        output.onBrowserAudio = { _, _ in }\n'
-        '                        onLog?(CWL("音频流 {1} 已应答但被跳过（iOS 16 兼容，不出声）", [String(describing: type)]))\n'
-        '                    } else if let onBrowserAudio, !requestsMicrophone, !["telephony", "speechrecognition"].contains(audioType) {',
+        '        audio.values.forEach { $0.stop() }; audio.removeAll()',
+        '        audio.values.forEach { $0.stop() }; audio.removeAll()\n'
+        '        silentAudio.values.forEach { $0.data.stop(); $0.control.stop() }; silentAudio.removeAll()',
     ),
 ]
 
@@ -79,7 +91,7 @@ def main(root):
         with io.open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text.replace(old, new))
         print("patched:", name)
-    print("iOS 16 audio-declaration patch applied")
+    print("iOS 16 audio-declaration + silent-receive patch applied")
 
 
 if __name__ == "__main__":
