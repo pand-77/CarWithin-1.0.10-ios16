@@ -1,7 +1,6 @@
 name: build-unsigned-ipa
 
 # 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
-# （报错 The configuration 'macos-14-arm64-us-default' … 然后 2 秒被 Cancelled）。
 # 所以默认跑 Intel 机 macos-15-intel；也可以在 Actions 页面手动选 macos-13。
 
 on:
@@ -55,6 +54,15 @@ jobs:
 
       - name: Fix probe startup and frame-size cap
         run: python3 pack/tools/apply_probe_startup_fix.py src
+
+      - name: Apply Panda probe 10930 wake
+        run: python3 pack/tools/apply_probe_wake_10930.py src
+
+      - name: Apply AE5i 0x00010470 ack and 10920/10921 observer
+        run: python3 pack/tools/apply_zeeho470_ack.py src
+
+      - name: Apply AE5i session tracing
+        run: python3 pack/tools/apply_zeeho_trace.py src
 
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
