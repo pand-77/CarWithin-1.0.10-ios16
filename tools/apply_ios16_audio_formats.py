@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """CarWithin 1.0.10 —— 把 1.0.5( v13 ) 已经验证过的「iOS 16 音频声明 + 静默接收」搬过来。
 
-1.0.5 那棵树上的原文（已对真机验证过，日志有首帧）：
+1.0.5 那棵树的原文（已对真机验证过，日志有首帧）：
     App/CarPlayInfo.swift:
-        音频 resource 无条件加入 modes（不再 if config.audioEnabled）
+        音频 resource 无条件加入 modes
         audioFormats / audioLatencies 用 do { } 无条件声明
-        注释：iOS 16：音频关闭时仍然声明音频格式。iPhone 需要看到音频资源才会请求 110 视频流，
-              实际请求到的音频流在 CarPlayMediaSession 里静默接收、不输出。
     App/CarPlayMediaSession.swift:
         if [100,101,102].contains(type.intValue), !audioEnabled { … 分配 data/control 两个
         AudioDatagramPort，收下的包直接丢弃，照常回 dataPort/controlPort/streamConnectionID }
         teardown 时 silentAudio.values.forEach { $0.data.stop(); $0.control.stop() }
+    App/CarPlayAudio.swift:
+        AudioDatagramPort 由 private 改为 internal（跨文件使用）
 
 注意：1.0.5 没有改 CarPlayInfo.features(audio:)，这里也不改，保持一致。
 """
@@ -20,6 +20,7 @@ import sys
 
 INFO_SWIFT = os.path.join("App", "CarPlayInfo.swift")
 MEDIA_SWIFT = os.path.join("App", "CarPlayMediaSession.swift")
+AUDIO_SWIFT = os.path.join("App", "CarPlayAudio.swift")
 
 SILENT_BLOCK = '''                if [100, 101, 102].contains(type.intValue), !audioEnabled {
                     guard let connectionID = stream["streamConnectionID"] as? NSNumber else {
@@ -56,6 +57,11 @@ EDITS = [
         '            // iOS 16：音频关闭时仍然声明音频格式。iPhone 需要看到音频资源才会请求 110 视频流，\n'
         '            // 实际请求到的音频流在 CarPlayMediaSession 里静默接收、不输出。\n'
         '            // Wireless CarPlay requires a compressed codec for every interactive',
+    ),
+    (
+        AUDIO_SWIFT,
+        '\nprivate final class AudioDatagramPort {',
+        '\nfinal class AudioDatagramPort {',
     ),
     (
         MEDIA_SWIFT,
