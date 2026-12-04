@@ -15,6 +15,7 @@
   D. 10711 这种每 200 ms 一次的连接/断开日志按端口节流，别再把日志刷爆。
 """
 import os
+import re
 import sys
 
 OUTPUT_SWIFT = os.path.join("App", "TailingOutput.swift")
@@ -23,15 +24,18 @@ failures = []
 
 
 def replace(text, old, new, label):
-    if old not in text:
+    if old in text and text.count(old) == 1:
+        return text.replace(old, new, 1)
+    if old in text:
+        failures.append("%s（命中 %d 次）" % (label, text.count(old)))
+        return text
+    # 兜底：锚点里的空白（缩进/换行/多余空格）不该让补丁失效
+    pattern = re.compile(r"\s*".join(re.escape(part) for part in re.split(r"[ \t\n]+", old)))
+    hits = list(pattern.finditer(text))
+    if len(hits) != 1:
         failures.append(label)
         return text
-    count = text.count(old)
-    if count != 1:
-        failures.append("%s（命中 %d 次）" % (label, count))
-        return text
-    return text.replace(old, new, 1)
-
+    return text[:hits[0].start()] + new + text[hits[0].end():]
 
 def patch(root):
     path = os.path.join(root, OUTPUT_SWIFT)
@@ -53,9 +57,9 @@ def patch(root):
         "    /// 10930 探测走独立队列：它是阻塞式 socket，不能占住接受连接的 queue。\n"
         "    private let wakeQueue = DispatchQueue(label: \"CarWithin.pandaProbe.wake\", qos: .userInitiated)\n"
         "    private var wakeAttempts = 0\n"
-        "    private var acknowledgedJSON: [Int32: Bool] = [: ]\n"
-        "    private var connectCounts: [UInt16: Int] = [: ]\n"
-        "    private var closeCounts: [UInt16: Int] = [: ]\n",
+        "    private var acknowledgedJSON: [Int32: Bool] = [:]\n"
+        "    private var connectCounts: [UInt16: Int] = [:]\n"
+        "    private var closeCounts: [UInt16: Int] = [:]\n",
         "属性块",
     )
 
@@ -142,10 +146,10 @@ def patch(root):
     # --- 断开日志节流 -------------------------------------------------------
     text = replace(
         text,
-        "        let table = counts[fd] ?? [: ]\n"
+        "        let table = counts[fd] ?? [:]\n"
         "        let tail = table.isEmpty ? \"无完整帧\" : distribution(table)\n"
         "        log(\"熊猫探针：\\(stamp()) TCP\\(ports[fd] ?? 0) 连接结束（\\(reason)，共 \\(frames[fd] ?? 0) 帧：\\(tail)）\")\n",
-        "        let table = counts[fd] ?? [: ]\n"
+        "        let table = counts[fd] ?? [:]\n"
         "        let tail = table.isEmpty ? \"无完整帧\" : distribution(table)\n"
         "        let port = ports[fd] ?? 0\n"
         "        let closes = (closeCounts[port] ?? 0) + 1\n"
