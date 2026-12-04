@@ -53,6 +53,9 @@ jobs:
       - name: Apply Panda MINI probe lane
         run: python3 pack/tools/apply_panda_probe.py src
 
+      - name: Fix probe startup and frame-size cap
+        run: python3 pack/tools/apply_probe_startup_fix.py src
+
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
         run: python3 pack/tools/apply_pairverify_tolerance.py src
