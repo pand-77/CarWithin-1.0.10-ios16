@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""CarWithin 1.0.10 —— 熊猫 MINI 探针档。
+"""CarWithin 1.0.10 —— 熊猫 MINI 探针档（宽端口版）。
 
 没有第二台手机、也没有抓包工具，用 App 自己当 sniffer：
-1. 监听 10922（16 字节控制头）与 10710（8 字节辅助头），接受任意来源 IP；
-2. 只记录、不回任何字节，逐帧打印命令字、长度、标识与前 48 字节；
-3. 菜单新增「熊猫 MINI（探针）」档，CarPlay 画面按 1024×496@30 请求。
+1. 监听 10700–10730 与 10900–10940 共 72 个端口，接受任意来源 IP；
+2. 帧头自适应：先用 xor 校验试 16 字节控制头，不成立再试 8 字节辅助头，
+   判定结果按连接记住，后续按同一套解析；
+3. 只记录、不回任何字节，逐帧打印命令字、长度、标识、时间偏移与前 48 字节；
+4. 菜单新增「熊猫 MINI（探针）」档，CarPlay 画面按 1024×496@30 请求。
 
 不改任何既有输出路径的行为：探针类只在新档位下启动。
 """
@@ -22,34 +24,50 @@ IMPORT_NEW = "import ImageIO\nimport Darwin\n"
 
 PROBE = '''
 // MARK: - 熊猫 MINI 探针
-/// 没有第二台手机和抓包工具时，用 App 自己当 sniffer：监听 10922（控制头 16 字节）
-/// 与 10710（辅助头 8 字节），只记录车机发来的每一个字节，不回任何包。
+/// 没有第二台手机和抓包工具时，用 App 自己当 sniffer：把 v13 抓包里出现过的
+/// 端口段全部监听（10700–10730 视频/辅助、10900–10940 控制/公告），
+/// 帧头自适应（16 字节控制头 xor 校验 / 8 字节辅助头），只记录不回任何字节。
 final class PandaProbe: @unchecked Sendable {
     var onLog: ((String) -> Void)?
     var onState: ((String) -> Void)?
+
+    static let ports: [UInt16] = Array(UInt16(10700)...UInt16(10730)) + Array(UInt16(10900)...UInt16(10940))
+
+    private struct Frame {
+        let command: Int
+        let total: Int
+        let header: Int
+        let extra: String
+    }
 
     private let queue = DispatchQueue(label: "CarWithin.pandaProbe", qos: .userInitiated)
     private var sources: [DispatchSourceRead] = []
     private var buffers: [Int32: Data] = [:]
     private var frames: [Int32: Int] = [:]
+    private var framings: [Int32: Int] = [:]
+    private var ports: [Int32: UInt16] = [:]
     private var closed = false
+    private var startedAt = ProcessInfo.processInfo.systemUptime
 
     func start(localAddress: String) {
         queue.async { [self] in
             guard !closed else { return }
-            var opened: [UInt16] = []
-            for port: UInt16 in [10922, 10710] {
+            startedAt = ProcessInfo.processInfo.systemUptime
+            var opened = 0
+            for port in Self.ports {
                 do {
                     try open(port: port, address: localAddress)
-                    opened.append(port)
+                    opened += 1
                 } catch {
-                    log("熊猫探针：监听 \\(port) 失败（\\(error.localizedDescription)）")
+                    continue
                 }
             }
-            guard !opened.isEmpty else { return }
-            let list = opened.map { String($0) }.joined(separator: "、")
-            log("熊猫探针已监听 \\(list)：接受任意来源 IP，只记录不回包")
-            state("熊猫探针就绪 · \\(list) · 等待车机回连")
+            guard opened > 0 else {
+                log("熊猫探针：没有端口监听成功（本机地址 \\(localAddress)）")
+                return
+            }
+            log("熊猫探针已监听 \\(opened) 个端口（10700–10730、10900–10940）：接受任意来源 IP，只记录不回包")
+            state("熊猫探针就绪 · \\(opened) 个端口 · 等待车机回连")
         }
     }
 
@@ -59,7 +77,7 @@ final class PandaProbe: @unchecked Sendable {
             closed = true
             for source in sources { source.cancel() }
             sources.removeAll()
-            buffers.removeAll(); frames.removeAll()
+            buffers.removeAll(); frames.removeAll(); framings.removeAll(); ports.removeAll()
         }
     }
 
@@ -113,22 +131,22 @@ final class PandaProbe: @unchecked Sendable {
             _ = fcntl(client, F_SETFL, flags | O_NONBLOCK)
             let peer = String(cString: inet_ntoa(addr.sin_addr))
             let peerPort = UInt16(bigEndian: addr.sin_port)
-            buffers[client] = Data(); frames[client] = 0
-            log("熊猫探针：TCP\\(port) 收到回连，来自 \\(peer):\\(peerPort)")
+            buffers[client] = Data(); frames[client] = 0; ports[client] = port
+            log("熊猫探针：\\(stamp()) TCP\\(port) 收到回连，来自 \\(peer):\\(peerPort)")
             state("熊猫探针 · 车机已连 TCP\\(port)（\\(peer)）")
-            attach(client, port: port)
+            attach(client)
         }
     }
 
-    private func attach(_ fd: Int32, port: UInt16) {
+    private func attach(_ fd: Int32) {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in self?.read(fd, port: port) }
+        source.setEventHandler { [weak self] in self?.read(fd) }
         source.setCancelHandler { Darwin.close(fd) }
         sources.append(source)
         source.resume()
     }
 
-    private func read(_ fd: Int32, port: UInt16) {
+    private func read(_ fd: Int32) {
         var chunk = [UInt8](repeating: 0, count: 16_384)
         while true {
             let count = chunk.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
@@ -136,65 +154,97 @@ final class PandaProbe: @unchecked Sendable {
                 var buffer = buffers[fd] ?? Data()
                 buffer.append(contentsOf: chunk[0..<count])
                 buffers[fd] = buffer
-                log("熊猫探针：TCP\\(port) 收到 \\(count) 字节（累计 \\(buffer.count) 字节）")
-                parse(fd, port: port)
+                log("熊猫探针：\\(stamp()) TCP\\(ports[fd] ?? 0) 收到 \\(count) 字节（累计 \\(buffer.count) 字节）")
+                parse(fd)
                 continue
             }
-            if count == 0 { drop(fd, port: port, reason: "车机关闭连接"); return }
+            if count == 0 { drop(fd, reason: "车机关闭连接"); return }
             if errno == EAGAIN || errno == EWOULDBLOCK { return }
             if errno == EINTR { continue }
-            drop(fd, port: port, reason: "读取失败（errno \\(errno)）")
+            drop(fd, reason: "读取失败（errno \\(errno)）")
             return
         }
     }
 
-    private func parse(_ fd: Int32, port: UInt16) {
+    private func parse(_ fd: Int32) {
         guard var buffer = buffers[fd] else { return }
-        let headerLength = port == 10922 ? 16 : 8
-        while buffer.count >= headerLength {
-            let head = [UInt8](buffer.prefix(headerLength))
-            var command = 0
-            var total = 0
-            var extra = ""
-            if port == 10922 {
-                let cmd = Int(head[0]) | Int(head[1]) << 8 | Int(head[2]) << 16 | Int(head[3]) << 24
-                let size = Int(head[4]) | Int(head[5]) << 8 | Int(head[6]) << 16 | Int(head[7]) << 24
-                let check = Int(head[8]) | Int(head[9]) << 8 | Int(head[10]) << 16 | Int(head[11]) << 24
-                let identifier = Int(head[12]) | Int(head[13]) << 8 | Int(head[14]) << 16 | Int(head[15]) << 24
-                guard size >= 16, size <= 65_536, check == (cmd ^ size) else {
-                    logRaw(fd, port: port, reason: "控制头校验不符")
+        let port = ports[fd] ?? 0
+        while true {
+            var mode = framings[fd] ?? 0
+            if mode == 0 {
+                guard buffer.count >= 8 else { return }
+                if buffer.count >= 16, controlFrame(buffer) != nil {
+                    mode = 1
+                } else if auxiliaryFrame(buffer) != nil {
+                    mode = 2
+                } else {
+                    if buffer.count >= 16 {
+                        logRaw(fd, reason: "两套帧头都对不上")
+                    }
                     return
                 }
-                command = cmd; total = size; extra = " id=\\(identifier)"
-            } else {
-                let cmd = Int(head[0]) | Int(head[1]) << 8
-                let size = Int(head[2]) | Int(head[3]) << 8
-                let token = Int(head[4]) | Int(head[5]) << 8 | Int(head[6]) << 16 | Int(head[7]) << 24
-                guard size <= 8_192 else {
-                    logRaw(fd, port: port, reason: "辅助头长度异常")
-                    return
-                }
-                command = cmd; total = size + 8; extra = " token=\\(token)"
+                framings[fd] = mode
+                log("熊猫探针：TCP\\(port) 判定为 \\(mode == 1 ? 16 : 8) 字节帧头")
             }
-            guard buffer.count >= total else { return }
-            let payload = buffer.dropFirst(headerLength).prefix(48)
-            let number = (frames[fd] ?? 0) + 1
-            frames[fd] = number
-            log("熊猫探针：TCP\\(port) 第 \\(number) 帧 cmd=0x\\(String(command, radix: 16)) len=\\(total)\\(extra) 载荷前\\(payload.count)字节 \\(hex(payload))")
-            buffer.removeFirst(total)
+            let frame: Frame
+            if mode == 1 {
+                guard buffer.count >= 16, let control = controlFrame(buffer) else {
+                    if buffer.count >= 16 { logRaw(fd, reason: "控制头校验不符") }
+                    return
+                }
+                frame = control
+            } else {
+                guard let auxiliary = auxiliaryFrame(buffer) else {
+                    logRaw(fd, reason: "辅助头长度异常")
+                    return
+                }
+                frame = auxiliary
+            }
+            guard buffer.count >= frame.total else { return }
+            emit(fd, port: port, frame, buffer)
+            buffer.removeFirst(frame.total)
         }
-        buffers[fd] = buffer
     }
 
-    private func logRaw(_ fd: Int32, port: UInt16, reason: String) {
+    private func controlFrame(_ data: Data) -> Frame? {
+        guard data.count >= 16 else { return nil }
+        let head = [UInt8](data.prefix(16))
+        let command = Int(head[0]) | Int(head[1]) << 8 | Int(head[2]) << 16 | Int(head[3]) << 24
+        let size = Int(head[4]) | Int(head[5]) << 8 | Int(head[6]) << 16 | Int(head[7]) << 24
+        let check = Int(head[8]) | Int(head[9]) << 8 | Int(head[10]) << 16 | Int(head[11]) << 24
+        let identifier = Int(head[12]) | Int(head[13]) << 8 | Int(head[14]) << 16 | Int(head[15]) << 24
+        guard size >= 16, size <= 65_536, (command ^ size) == check else { return nil }
+        return Frame(command: command, total: size, header: 16, extra: " id=\\(identifier)")
+    }
+
+    private func auxiliaryFrame(_ data: Data) -> Frame? {
+        guard data.count >= 8 else { return nil }
+        let head = [UInt8](data.prefix(8))
+        let command = Int(head[0]) | Int(head[1]) << 8
+        let size = Int(head[2]) | Int(head[3]) << 8
+        let token = Int(head[4]) | Int(head[5]) << 8 | Int(head[6]) << 16 | Int(head[7]) << 24
+        guard size <= 8_192 else { return nil }
+        return Frame(command: command, total: size + 8, header: 8, extra: " token=\\(token)")
+    }
+
+    private func emit(_ fd: Int32, port: UInt16, _ frame: Frame, _ buffer: Data) {
+        let payload = buffer.dropFirst(frame.header).prefix(48)
+        let number = (frames[fd] ?? 0) + 1
+        frames[fd] = number
+        let body = payload.isEmpty ? "空载荷" : hex(payload)
+        log("熊猫探针：\\(stamp()) TCP\\(port) 第 \\(number) 帧 cmd=0x\\(String(frame.command, radix: 16)) len=\\(frame.total)\\(frame.extra) 载荷\\(payload.count)字节 \\(body)")
+    }
+
+    private func logRaw(_ fd: Int32, reason: String) {
+        let port = ports[fd] ?? 0
         let buffer = buffers[fd] ?? Data()
-        log("熊猫探针：TCP\\(port) \\(reason)，按原始字节记录 \\(buffer.count) 字节：\\(hex(buffer.prefix(96)))")
+        log("熊猫探针：\\(stamp()) TCP\\(port) \\(reason)，原始 \\(buffer.count) 字节：\\(hex(buffer.prefix(96)))")
         buffers[fd] = Data()
     }
 
-    private func drop(_ fd: Int32, port: UInt16, reason: String) {
-        log("熊猫探针：TCP\\(port) 连接结束（\\(reason)，共 \\(frames[fd] ?? 0) 帧）")
-        buffers[fd] = nil; frames[fd] = nil
+    private func drop(_ fd: Int32, reason: String) {
+        log("熊猫探针：\\(stamp()) TCP\\(ports[fd] ?? 0) 连接结束（\\(reason)，共 \\(frames[fd] ?? 0) 帧）")
+        buffers[fd] = nil; frames[fd] = nil; framings[fd] = nil; ports[fd] = nil
         if let index = sources.firstIndex(where: { $0.handle == UInt(fd) }) {
             sources[index].cancel()
             sources.remove(at: index)
@@ -203,6 +253,10 @@ final class PandaProbe: @unchecked Sendable {
 
     private func hex(_ data: Data.SubSequence) -> String {
         data.map { String(format: "%02x", $0) }.joined(separator: " ")
+    }
+
+    private func stamp() -> String {
+        String(format: "+%.0f ms", (ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
     }
 
     private func log(_ text: String) { onLog?(text) }
@@ -288,7 +342,6 @@ EDITS = [
 
 
 def main(root):
-    appended = False
     for name, old, new in EDITS:
         path = os.path.join(root, name)
         with io.open(path, encoding="utf-8") as f:
