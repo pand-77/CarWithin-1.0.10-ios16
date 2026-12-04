@@ -68,7 +68,7 @@ def patch(root):
         "        case .zeehoSEPlus: accepted = true\n"
         "        case .zeehoAE4i: accepted = request.command == 0x103b0\n"
         "        case .zeehoAE5i: accepted = request.command == 0x10470\n"
-        "        default: accepted = false\n"
+        "        case .tailing43, .zeeho62, .zeehoAE2: accepted = false\n"
         "        }\n"
         "        guard accepted else { return nil }\n",
         "zeehoExtensionReply 名单",
@@ -102,7 +102,7 @@ def patch(root):
         "            do { socket = try server.accept(remoteIP: targetIP) }\n"
         "            catch { log(\"旁听 TCP\\(port) 结束：\\(error.localizedDescription)\"); return }\n"
         "            log(\"旁听 TCP\\(port) 收到回连\")\n"
-        "            DispatchQueue.global(qos: .userInitiated).async {\n"
+        "            DispatchQueue.global(qos: .userInitiated).async { [self] in\n"
         "                defer { socket.close() }\n"
         "                do {\n"
         "                    let head = try socket.readExactly(8, timeout: 3)\n"
