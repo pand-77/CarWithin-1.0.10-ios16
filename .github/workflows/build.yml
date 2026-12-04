@@ -1,10 +1,21 @@
 name: build-unsigned-ipa
 
+# 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
+# （报错 The configuration 'macos-14-arm64-us-default' ... 然后 2 秒被 Cancelled）。
+# 所以默认跑 Intel 机 macos-15-intel；也可以在 Actions 页面手动选 macos-13。
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
+      runner:
+        description: "构建机（默认 macos-15-intel；macos-14/15 是 arm64，私有库会被拒）"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-13
+        default: macos-15-intel
       pairverify_tolerance:
         description: "同时启用 Pair-Verify 容错（旧配对记录失效时让 iOS 重新配对）"
         type: boolean
@@ -12,9 +23,7 @@ on:
 
 jobs:
   build:
-    # macos-15 池子经常抢不到机器（报“Runner 未获得托管类型的工作”），先换 macos-14。
-    # 若 macos-14 也排不上，把下面一行改成 macos-13 再试。
-    runs-on: macos-14
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       - name: Checkout patch repo
@@ -39,8 +48,11 @@ jobs:
       - name: Stage CarPlay identity
         run: python3 pack/tools/stage_identity.py src
 
-      - name: Show Xcode
-        run: xcodebuild -version
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | tail -n 5
 
       - name: Generate Xcode project
         run: cd src && python3 Tools/generate_project.py
