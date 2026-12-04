@@ -12,7 +12,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # macos-15 池子经常抢不到机器（报“Runner 未获得托管类型的工作”），先换 macos-14。
+    # 若 macos-14 也排不上，把下面一行改成 macos-13 再试。
+    runs-on: macos-14
     timeout-minutes: 90
     steps:
       - name: Checkout patch repo
