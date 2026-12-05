@@ -1,6 +1,7 @@
 name: build-unsigned-ipa
 
 # 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
+# （报错 The configuration 'macos-14-arm64-us-default' … 然后 2 秒被 Cancelled）。
 # 所以默认跑 Intel 机 macos-15-intel；也可以在 Actions 页面手动选 macos-13。
 
 on:
@@ -63,6 +64,9 @@ jobs:
 
       - name: Apply AE5i session tracing
         run: python3 pack/tools/apply_zeeho_trace.py src
+
+      - name: Apply AE5i follow-up (0x10611 ack / 0x20320 push / frame trace)
+        run: python3 pack/tools/apply_zeeho_followup.py src
 
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
