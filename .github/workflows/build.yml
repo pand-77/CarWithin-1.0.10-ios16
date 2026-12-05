@@ -68,6 +68,9 @@ jobs:
       - name: Apply AE5i follow-up (0x10611 ack / 0x20320 push / frame trace)
         run: python3 pack/tools/apply_zeeho_followup.py src
 
+      - name: Apply ZEEHO touch forwarding (0x20 -> CarPlay HID)
+        run: python3 pack/tools/apply_zeeho_touch.py src
+
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
         run: python3 pack/tools/apply_pairverify_tolerance.py src
