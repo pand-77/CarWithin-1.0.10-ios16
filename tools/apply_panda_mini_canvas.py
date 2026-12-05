@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CarWithin 1.0.10 —— 熊猫 MINI 车机：画布 1024×470 铺满 + 编码 30 FPS。
+"""CarWithin 1.0.10 —— 熊猫 MINI 车机：画布 1024×496 铺满 + 编码 30 FPS。
 
 问题：车机屏四周黑边、画面发顿。
 原因三条：
@@ -10,14 +10,15 @@
      车机上的 CarPlay 地图滚动、动画在 25 下会顿。
 
 改法（对照 PandaPlay：面板尺寸直接当画布，不二次转码）：
-  - `preferredSize` = 1024×470 —— CarPlay 一开始就按这个尺寸出画面；
-  - `outputSize` 把车机上报的 500 / 496 都收敛到 470 —— 源与编码输出等值，不缩放；
+  - `preferredSize` = 1024×496 —— CarPlay 一开始就按这个尺寸出画面；
+  - `outputSize` 把车机上报的 500 / 496 都收敛到 496 —— 源与编码输出等值，不缩放；
   - 该档强制 `viewArea = .full` —— 画面铺满，不吃旧边距；
   - 该档编码帧率提到 30 FPS，码率随之 2.5 Mbps × 30 / 25 = 3 Mbps。
 
-为什么是 470 而不是 469：H.264 4:2:0 的色度是 2×2 采样，帧高必须是偶数，
-469 这种奇数高在 `outputSize` 的偶数校验上就会被挡掉，硬塞进去编码器也会拒绝。
-470 与 469 差 1 行，肉眼不可见，但能正常编码。
+为什么取 496：车机面板报 1024×500，官方 App 实发 1024×496，差的 4 行是它自己的留边。
+画布取 496 与官方一致，上下各留 2 行，肉眼不可见。
+另：H.264 4:2:0 要求帧高为偶数，496 满足；以后若要改成奇数高度，得先在
+`outputSize` 里补偶数对齐，否则会被校验挡掉、连画面都没有。
 """
 import os
 import re
@@ -52,7 +53,7 @@ def patch(root):
     with open(view_path, "r", encoding="utf-8") as handle:
         view = handle.read()
 
-    if "height: 470)" in profile:
+    if "height: 496)" in profile:
         print("已是补丁状态（already applied）")
         return True
 
@@ -64,7 +65,7 @@ def patch(root):
         "    /// 极核 AE5i Pro 6.2 寸仪表：媒体协商上报 1024×600，按 1024×600 一比一请求 CarPlay 画面。\n"
         "    case zeehoAE5i\n",
         "    /// 熊猫 MINI 车机（HUName EC-GJ-6858，亿连/YL 家族）：媒体身份握手时上报面板 1024×500，\n"
-        "    /// 官方 App 实发 1024×496。画布取 1024×470：源与编码输出等值，不缩放、四周不留黑边。\n"
+        "    /// 官方 App 实发 1024×496。画布取 1024×496：源与编码输出等值，不缩放、四周不留黑边。\n"
         "    case zeehoAE5i\n",
         "档位说明",
     )
@@ -74,7 +75,7 @@ def patch(root):
         "        case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 600)\n",
         "        // CarPlay 会在车机上报尺寸之前就起画面，这里直接给车机面板的宽高，\n"
         "        // 免得先按 600 起、再缩进面板时缩出黑边。\n"
-        "        case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 470)\n",
+        "        case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 496)\n",
         "preferredSize",
     )
 
@@ -92,8 +93,8 @@ def patch(root):
         "            return reported\n"
         "        case .zeehoAE5i:\n"
         "            // 车机面板报 1024×500，官方 App 实际发的是 1024×496。\n"
-        "            // 两个都认，但一律输出 1024×470，保证 CarPlay 源与编码输出等值。\n"
-        "            guard reported.width == 1024, [470, 496, 500].contains(reported.height) else { return nil }\n"
+        "            // 两个都认，但一律输出 1024×496，保证 CarPlay 源与编码输出等值。\n"
+        "            guard reported.width == 1024, [496, 500].contains(reported.height) else { return nil }\n"
         "            return preferredSize\n"
         "        }\n    }\n}\n",
         "outputSize 收敛",
@@ -127,14 +128,14 @@ def patch(root):
     view = replace(
         view,
         "            case .zeehoAE5i: name = \"极核 AE5i Pro 6.2 寸（1024×600）\"\n",
-        "            case .zeehoAE5i: name = \"熊猫 MINI 车机（1024×470）\"\n",
+        "            case .zeehoAE5i: name = \"熊猫 MINI 车机（1024×496）\"\n",
         "档位名称",
     )
 
     view = replace(
         view,
         "                rows.append(.info(CWL(\"画面规格\"), \"1024×600 · H.264\"))\n",
-        "                rows.append(.info(CWL(\"画面规格\"), \"1024×470 · H.264 · 30 FPS\"))\n",
+        "                rows.append(.info(CWL(\"画面规格\"), \"1024×496 · H.264 · 30 FPS\"))\n",
         "画面规格文案",
     )
 
@@ -152,7 +153,7 @@ def patch(root):
         handle.write(profile)
     with open(view_path, "w", encoding="utf-8") as handle:
         handle.write(view)
-    print("已应用：画布 1024×470 + 输出收敛 + viewArea 铺满 + 编码 30 FPS")
+    print("已应用：画布 1024×496 + 输出收敛 + viewArea 铺满 + 编码 30 FPS")
     return True
 
 

@@ -71,7 +71,7 @@ jobs:
       - name: Apply ZEEHO touch forwarding (0x20 -> CarPlay HID)
         run: python3 pack/tools/apply_zeeho_touch.py src
 
-      - name: Apply PANDA MINI canvas (1024x470 full-bleed, 30 FPS)
+      - name: Apply PANDA MINI canvas (1024x496 full-bleed, 30 FPS)
         run: python3 pack/tools/apply_panda_mini_canvas.py src
 
       - name: Apply optional Pair-Verify tolerance
