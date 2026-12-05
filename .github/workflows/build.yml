@@ -77,12 +77,16 @@ jobs:
       - name: Apply PANDA MINI branding (name / menu / settings)
         run: python3 pack/tools/apply_panda_brand.py src
 
-      - name: Apply Panda app icon
+      # 图标为可选步骤：拉不到或 sips 不认格式时保留默认图标，绝不让构建因此失败
+      - name: Apply Panda app icon (non-fatal)
         run: |
-          set -e
-          curl -fsSL --max-time 60 -o /tmp/panda_icon.webp "https://aka.doubaocdn.com/s/W03jVeF5BA"
-          sips -s format png -z 1024 1024 /tmp/panda_icon.webp --out src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          sips -g pixelWidth -g pixelHeight src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          if curl -fsSL --max-time 60 -o /tmp/panda_icon.webp "https://aka.doubaocdn.com/s/W03jVeF5BA" \
+             && sips -s format png -z 1024 1024 /tmp/panda_icon.webp --out src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png; then
+            echo "icon applied"
+            sips -g pixelWidth -g pixelHeight src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png || true
+          else
+            echo "::warning::icon step skipped, keeping default AppIcon"
+          fi
 
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
