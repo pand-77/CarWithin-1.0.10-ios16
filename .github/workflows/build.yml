@@ -74,6 +74,16 @@ jobs:
       - name: Apply PANDA MINI canvas (1024x496 full-bleed, 30 FPS)
         run: python3 pack/tools/apply_panda_mini_canvas.py src
 
+      - name: Apply PANDA MINI branding (name / menu / settings)
+        run: python3 pack/tools/apply_panda_brand.py src
+
+      - name: Apply Panda app icon
+        run: |
+          set -e
+          curl -fsSL --max-time 60 -o /tmp/panda_icon.webp "https://aka.doubaocdn.com/s/W03jVeF5BA"
+          sips -s format png -z 1024 1024 /tmp/panda_icon.webp --out src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          sips -g pixelWidth -g pixelHeight src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
       - name: Apply optional Pair-Verify tolerance
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
         run: python3 pack/tools/apply_pairverify_tolerance.py src
