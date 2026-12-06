@@ -101,13 +101,16 @@ jobs:
       - name: Apply PANDA MINI UI (flat output menu / no auto-start)
         run: python3 pack/tools/apply_panda_ui.py src
 
-      # 图标为可选步骤：拉不到或 sips 不认格式时保留默认图标，绝不让构建因此失败
+      # 图标为可选步骤：拉不到就保留默认图标，绝不让构建因此失败。
+      # 这张图本身已是 1024×1024、无 alpha、不预切圆角（iPhone 14 Pro 规范），
+      # 直接拷贝而不再过 sips，避免被重新编码成 RGB 把体积从 330 KB 涨回 1.2 MB。
       - name: Apply Panda app icon (non-fatal)
         run: |
-          if curl -fsSL --max-time 60 -o /tmp/panda_icon.webp "https://aka.doubaocdn.com/s/W03jVeF5BA" \
-             && sips -s format png -z 1024 1024 /tmp/panda_icon.webp --out src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png; then
+          if curl -fsSL --max-time 60 -o /tmp/panda_icon.png "https://aka.doubaocdn.com/s/8O8mNjhVsT"; then
+            cp /tmp/panda_icon.png src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
             echo "icon applied"
-            sips -g pixelWidth -g pixelHeight src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png || true
+            sips -g pixelWidth -g pixelHeight -g hasAlpha src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png || true
+            ls -l src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
           else
             echo "::warning::icon step skipped, keeping default AppIcon"
           fi
