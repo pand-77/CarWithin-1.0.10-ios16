@@ -86,6 +86,9 @@ jobs:
       - name: Apply Zeeho cached-IP fast reconnect (skip /24 scan)
         run: python3 pack/tools/apply_zeeho_cached_ip.py src
 
+      - name: Apply Panda MINI fixed car IP (skip /24 scan when the HU is known)
+        run: python3 pack/tools/apply_panda_fixed_ip.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
