@@ -97,6 +97,12 @@ jobs:
       - name: Apply Panda MINI audio route A (send CarPlay audio to the head unit)
         run: python3 pack/tools/apply_panda_audio_route_a2dp.py src
 
+      # 回连加速：保活首帧 2 秒 → 0.15 秒（车机收到保活才回连 10711/10710）；
+      # 半连接看门狗：10710 6 秒不来就主动重连，不再干等车机 13~18 秒关会话；
+      # 重连退避 0.5 → 1.2 秒起步，给车机释放旧会话。
+      - name: Apply Panda MINI fast reconnect (early keep-alive + half-connection watchdog)
+        run: python3 pack/tools/apply_panda_fast_reconnect.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
