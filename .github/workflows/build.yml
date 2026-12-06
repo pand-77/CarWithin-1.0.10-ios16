@@ -89,6 +89,9 @@ jobs:
       - name: Apply Panda MINI fixed car IP (skip /24 scan when the HU is known)
         run: python3 pack/tools/apply_panda_fixed_ip.py src
 
+      - name: Apply Panda MINI audio-local (CarPlay sound decoded and played on the iPhone)
+        run: python3 pack/tools/apply_panda_audio_local.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
