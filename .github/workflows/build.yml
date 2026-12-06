@@ -83,6 +83,9 @@ jobs:
       - name: Apply Panda MINI keep-alive reconnect (survive HU leaving the page)
         run: python3 pack/tools/apply_panda_mini_reconnect.py src
 
+      - name: Apply Zeeho cached-IP fast reconnect (skip /24 scan)
+        run: python3 pack/tools/apply_zeeho_cached_ip.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
