@@ -77,6 +77,12 @@ jobs:
       - name: Apply Panda MINI audio (Bluetooth A2DP, no speaker steal)
         run: python3 pack/tools/apply_panda_audio_bt.py src
 
+      - name: Apply PANDA MINI video-only (CarPlay sound stays on the iPhone)
+        run: python3 pack/tools/apply_panda_video_only.py src
+
+      - name: Apply Panda MINI keep-alive reconnect (survive HU leaving the page)
+        run: python3 pack/tools/apply_panda_mini_reconnect.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
