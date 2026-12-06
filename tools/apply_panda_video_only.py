@@ -35,7 +35,7 @@ import sys
 MARKER = "已跳过音频流"
 SILENT_MARKER = "静默接收（输出关闭"
 SILENT_PROPERTY = ("    /// 音频关闭时仍然接受音频流，分配端口静默接收，收下的包直接丢弃。\n"
-                   "    private var silentAudio: [Int: (data: AudioDatagramPort, control: AudioDatagramPort)] = [:];\n")
+                   "    private var silentAudio: [Int: (data: AudioDatagramPort, control: AudioDatagramPort)] = [:]\n")
 SILENT_STOP = "\n        silentAudio.values.forEach { $0.data.stop(); $0.control.stop() }; silentAudio.removeAll()"
 
 AUDIO_ENABLED_PATTERNS = [
