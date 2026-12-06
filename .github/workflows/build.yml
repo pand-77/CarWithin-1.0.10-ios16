@@ -92,6 +92,11 @@ jobs:
       - name: Apply Panda MINI audio-local (CarPlay sound decoded and played on the iPhone)
         run: python3 pack/tools/apply_panda_audio_local.py src
 
+      # 方案 A：CarPlay 音频交给车机（CarAudio / 蓝牙 A2DP），手机自己的音乐才能继续走蓝牙。
+      # 紧跟 audio-local 之后，把那里的"不申请 A2DP + 强制扬声器"改回来。
+      - name: Apply Panda MINI audio route A (send CarPlay audio to the head unit)
+        run: python3 pack/tools/apply_panda_audio_route_a2dp.py src
+
       - name: Apply Panda MINI touch input (AE5i input + tri-state)
         run: python3 pack/tools/apply_panda_input.py src
 
