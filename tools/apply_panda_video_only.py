@@ -33,7 +33,10 @@ AUDIO_ENABLED_PATTERNS = [
 ]
 AUDIO_ENABLED_NEW = "audioEnabled: outputMode != .zeehoAE5i && (soundOutput != .phone || audioRequiredForInstrument)"
 
-SKIP_ANCHOR = "                if [100, 101, 102].contains(type.intValue), audioEnabled {\n"
+# 必须插在“静默接收”块和 audioEnabled 分支之前：CI 里 apply_ios16_audio_formats.py 会先插入
+# 一个同样以 !audioEnabled 为条件的静默接收块，插在 audioEnabled 之前会被它抢走。
+SKIP_ANCHOR = ('                onLog?(CWL("已请求媒体流 {1}，音频格式 {2}", '
+               '[String(describing: type), String(describing: (stream["audioFormat"] as? NSNumber)?.stringValue ?? CWL("无"))]))\n')
 SKIP_BLOCK = """                if [100, 101, 102].contains(type.intValue), !audioEnabled {
                     // 熊猫档位：只占屏不出声。一旦回复端口，iPhone 就会把 CarPlay 的声音
                     // 送进 CarAudio 回环（实车表现为 OSStatus -50），所以这里不分配端口、不回复，
@@ -69,7 +72,7 @@ def patch(root: pathlib.Path) -> None:
     else:
         if media_text.count(SKIP_ANCHOR) != 1:
             raise SystemExit(f"C 锚点异常：命中 {media_text.count(SKIP_ANCHOR)} 处，期望 1 处")
-        media_text = media_text.replace(SKIP_ANCHOR, SKIP_BLOCK + SKIP_ANCHOR, 1)
+        media_text = media_text.replace(SKIP_ANCHOR, SKIP_ANCHOR + SKIP_BLOCK, 1)
         media.write_text(media_text, encoding="utf-8")
         print("已在 SETUP 阶段跳过音频流")
 
