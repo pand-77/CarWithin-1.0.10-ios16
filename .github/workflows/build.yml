@@ -74,6 +74,12 @@ jobs:
       - name: Apply PANDA MINI canvas (1024x496 full-bleed, 30 FPS)
         run: python3 pack/tools/apply_panda_mini_canvas.py src
 
+      - name: Apply Panda MINI audio (Bluetooth A2DP, no speaker steal)
+        run: python3 pack/tools/apply_panda_audio_bt.py src
+
+      - name: Apply Panda MINI touch input (AE5i input + tri-state)
+        run: python3 pack/tools/apply_panda_input.py src
+
       - name: Apply PANDA MINI branding (name / menu / settings)
         run: python3 pack/tools/apply_panda_brand.py src
 
