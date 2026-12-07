@@ -22,10 +22,6 @@ struct ReceiverConfiguration {
     /// HTTPS (WebCodecs) port; nil disables it. Defaults to the HTTP port + 1.
     var secureVideoOutputPort: UInt16?
     let deviceID: String
-    /// Experimental CarLife output to a head unit; needs H.264 at or below 1920×1080.
-    var carLifeEnabled = false
-    /// Head unit IPv4 for CarLife discovery; nil sweeps the local network.
-    var carLifeAddress: String?
     var zeehoAddress: String?
     var zeehoAutomaticAddress = false
     var zeehoQianjiang = false
@@ -148,12 +144,6 @@ struct ReceiverConfiguration {
               width * height <= 3840 * 2160,
               (30...60).contains(maxFPS), maxFPS % 5 == 0, (100...400).contains(widthPhysicalMM) else {
             throw ConfigurationError(CWL("请选择受支持的分辨率和帧率。"))
-        }
-        if let carLifeAddress {
-            var parsedCarLife = in_addr()
-            guard inet_pton(AF_INET, carLifeAddress, &parsedCarLife) == 1 else {
-                throw ConfigurationError(CWL("CarLife 车机 IP 地址无效，请填写 IPv4 地址或留空。"))
-            }
         }
         if let zeehoAddress, !zeehoAutomaticAddress {
             var target = in_addr()

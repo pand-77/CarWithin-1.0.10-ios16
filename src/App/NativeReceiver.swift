@@ -77,7 +77,6 @@ final class NativeReceiver {
     private let tailing = TailingOutput()
     private let pandaProbe = PandaProbe()
     var onTailingState: ((String) -> Void)?
-    var onCarLifeState: ((String) -> Void)?
     var onCarLinkState: ((String) -> Void)?
     /// Main thread: the primary browser's screen changed.
     var onBrowserDisplay: ((BrowserDisplay?, UUID?) -> Void)?

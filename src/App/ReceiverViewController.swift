@@ -62,7 +62,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }()
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
-        if outputMode == .carLife || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
+        if outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
         if selectedSoundOutput == .carWithin && !receivesAudioFromAnotherDevice { return .phone }
         if selectedSoundOutput == .browser && !videoOutputSwitch.isOn { return .phone }
         return selectedSoundOutput
@@ -235,9 +235,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func updateTailingStatus(_ message: String) {
         tailingStatus.text = message; tailingCardStatus.text = message
     }
-    private let carLifeCard = UIStackView()
     private let airPlayCard = UIStackView()
-    private let carLifeCardStatus = UILabel()
     private let airPlayCardStatus = UILabel()
     private let airPlayRoutePicker = AVRoutePickerView()
     private let airPlayRetryButton = UIButton(type: .system)
@@ -298,7 +296,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. 历史编号保留，避免已存设置错位。
-        case browser = 0, carLife = 1, airPlay = 2, tailing = 3
+        case browser = 0, airPlay = 2, tailing = 3
         case zeeho = 5, zeehoSEPlus = 8, zeehoAE2 = 9
         case zeehoAE4i = 26
         case zeehoAE5i = 34
@@ -311,7 +309,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var title: String {
             switch self {
             case .browser: return CWL("浏览器")
-            case .carLife: return "CarLife"
             case .airPlay: return "AirPlay"
             case .tailing: return CWL("台铃 4.3 寸")
             case .pandaProbe: return CWL("熊猫 MINI（探针）")
@@ -373,12 +370,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // 「由 iPhone 输出」= 不向 iPhone 声明音频，CarPlay 的声音留在系统里按路由走（车机蓝牙 A2DP）。
     // 一旦声明，声音会被拉进 CarAudio 虚拟回环，交给本机解码，实测每包 OSStatus -50，等于无声。
     // 对齐 PandaPlay 的 screen_audio_inactive_apps_no_audio_streams 策略。
-    private let carLifeAddressField = UITextField()
-    private let carLifeStatus = StatusLabel()
-    private func updateCarLifeStatus(_ message: String) {
-        carLifeStatus.text = message
-        carLifeCardStatus.text = message
-    }
     struct DisplayPlan: Equatable {
         var width: Int; var height: Int; var fps: Int; var codec: VideoCodec; var iconWidthMM: Int
     }
@@ -975,10 +966,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running, self.outputMode == .tailing else { return }
             self.updateTailingStatus(message)
         }
-        receiver.onCarLifeState = { [weak self] message in
-            guard let self, self.running, self.outputMode == .carLife else { return }
-            self.updateCarLifeStatus(message)
-        }
         receiver.onBrowserDisplay = { [weak self] display, viewerID in self?.browserReportedDisplay(display, viewerID: viewerID) }
         receiver.onStaleBrowserSource = { [weak self] in
             guard let self, self.running, self.outputMode == .browser else { return }
@@ -1186,7 +1173,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var width = portrait ? cap.height : cap.width, height = portrait ? cap.width : cap.height
         var capArea = cap.width * cap.height
         if lightLevel >= 2 { capArea = min(capArea, 1280 * 720) }
-        // CarLife head units decode H.264 up to 1080p and usually ask for 30 FPS.
         if outputMode != .browser { capArea = min(capArea, 1920 * 1080) }
         if followsCarScreen, let screen {
             width = screen.width; height = screen.height
@@ -1416,7 +1402,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         tailingCard.isHidden = !showsLocalOutput || outputMode != .tailing
         if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
-        carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
         airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
         browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
         guard outputMode == .browser, videoOutputSwitch.isOn else { return }
@@ -1510,9 +1495,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.tailingAddress = (tailingAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         }
-        config.carLifeEnabled = outputMode == .carLife
-        let carLifeAddress = (carLifeAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
-        config.carLifeAddress = !config.carLifeEnabled || carLifeAddress.isEmpty ? nil : carLifeAddress
     }
     @objc private func toggleSettings() { revealSettings() }
     @objc private func driveChanged() {
@@ -2087,7 +2069,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         airPlayStreamID = nil; airPlayStreamURL = nil
         airPlayRetryButton.isHidden = true
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
-        updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         running = false
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
@@ -2267,7 +2248,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoAE4iBitrateControl.isEnabled = value
         zeehoAE4iEncodeProfileControl.isEnabled = value
         tailingAddressField.isEnabled = value
-        carLifeAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
         guard running else { return }
@@ -2564,8 +2544,7 @@ extension ReceiverViewController {
         }
         let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
         let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
-        let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-        let migratedOutput = previousOutput.map { $0 == 1 ? HeadUnitOutput.carLife : .browser } ?? legacyOutput
+        let migratedOutput: HeadUnitOutput = .browser
         let restoredOutput = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) ?? migratedOutput
         // Retired output IDs stay reserved so existing preferences cannot select a different vehicle.
         headUnitOutput.selectedSegmentIndex = HeadUnitOutput.menuOrder.firstIndex(of: restoredOutput) ?? HeadUnitOutput.zeehoAE5i.menuIndex
@@ -2603,10 +2582,6 @@ extension ReceiverViewController {
         tailingAddressField.text = defaults.string(forKey: "tailingAddress") ?? "192.168.1.1"
         tailingAddressField.keyboardType = .decimalPad
         tailingAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-        carLifeAddressField.text = defaults.string(forKey: "carLifeAddress")
-        carLifeAddressField.keyboardType = .decimalPad
-        carLifeAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-        updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
@@ -2626,7 +2601,7 @@ extension ReceiverViewController {
         }
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, tailingAddressField, zeehoAddressField, zeehoSEPlusAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
+        [nameField, ipField, ssidField, passwordField, channelField, tailingAddressField, zeehoAddressField, zeehoSEPlusAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -2643,7 +2618,6 @@ extension ReceiverViewController {
 
     @objc private func saveHeadUnitOutput() {
         UserDefaults.standard.set(outputMode.rawValue, forKey: "headUnitOutputV2")
-        UserDefaults.standard.set(carLifeAddressField.text ?? "", forKey: "carLifeAddress")
         UserDefaults.standard.set(zeehoAddressField.text ?? "", forKey: "zeehoAddress")
         UserDefaults.standard.set(zeehoSEPlusAddressField.text ?? "", forKey: "zeehoSEPlusAddress")
         UserDefaults.standard.set(tailingAddressField.text ?? "", forKey: "tailingAddress")
@@ -2768,7 +2742,7 @@ extension ReceiverViewController {
                     .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
                            CWL("车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
                     .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
-                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。CarLife 先打开车机上的 CarLife；AirPlay 在首页选接收设备。"))
+                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。AirPlay 在首页选接收设备。"))
                 ]),
                 SettingsSection(CWL("3. 常见问题"), [
                     .guide(CWL("卡在正在连接"), icon: ("arrow.clockwise", .systemOrange),
@@ -3380,7 +3354,6 @@ extension ReceiverViewController {
     private func headUnitConnectionSections() -> [SettingsSection] {
         switch outputMode {
         case .browser: return browserOutputSections()
-        case .carLife: return carLifeOutputSections()
         case .airPlay: return airPlayOutputSections()
         case .tailing: return tailingOutputSections()
         case .zeeho, .zeehoAE4i, .zeehoAE6, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2:
@@ -3466,9 +3439,6 @@ extension ReceiverViewController {
     private func prepareExternalOutput(configuration: ReceiverConfiguration) {
         if configuration.zeehoAddress != nil { updateZeehoStatus(CWL("正在连接极核仪表…")) }
         if configuration.tailingAddress != nil { updateTailingStatus(CWL("正在连接台铃仪表…")) }
-        if configuration.carLifeEnabled {
-            updateCarLifeStatus(CWL("正在等待车机连接…"))
-        }
         guard let id = configuration.airPlayStreamID, let port = configuration.videoOutputPort else { return }
         airPlayStreamID = id
         airPlayStreamURL = URL(string: "http://\(configuration.address):\(port)/airplay/\(id.uuidString)/master.m3u8")
@@ -3603,15 +3573,6 @@ extension ReceiverViewController {
                 .field(CWL("仪表 IP 地址"), tailingAddressField, placeholder: "192.168.1.1")
             ]),
             SettingsSection(footer: CWL("仪表输出固定为 480×272、JPEG，最高 20 FPS。本机 CarPlay 使用 H.264、960×544、30 FPS。声音由 iPhone／蓝牙输出；仪表不回传触控。"), [.note(tailingStatus)])
-        ]
-    }
-
-    private func carLifeOutputSections() -> [SettingsSection] {
-        [
-            SettingsSection("CarLife", footer: CWL("车机与 iPhone 连同一个 Wi-Fi，打开车机上的 CarLife 后启动 CarPlay。使用 H.264，最高 1080p、30 FPS。"), [
-                .field(CWL("车机 IP 地址"), carLifeAddressField, placeholder: CWL("留空自动发现"))
-            ]),
-            SettingsSection(CWL("连接状态"), footer: CWL("CarLife 传输画面和触控，声音走 iPhone 与车机的蓝牙。"), [.note(carLifeStatus)])
         ]
     }
 
@@ -3841,7 +3802,7 @@ extension ReceiverViewController {
         version.textColor = .secondaryLabel
         version.adjustsFontForContentSizeCategory = true
         let introduction = UILabel()
-        introduction.text = CWL("在 iPhone 上启动 CarPlay，通过浏览器或兼容的 CarLife 车机查看和操控。")
+        introduction.text = CWL("在 iPhone 上启动 CarPlay，通过浏览器查看和操控。")
         introduction.font = .preferredFont(forTextStyle: .subheadline)
         introduction.textColor = .secondaryLabel
         introduction.adjustsFontForContentSizeCategory = true
