@@ -141,6 +141,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let logView = UITextView()
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
+    private let previewCornerOverlay = UIView()
     private weak var previewCardView: UIView?
     private weak var metricsRowView: UIStackView?
     private weak var runStatusBarView: UIView?
@@ -640,12 +641,52 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         previewHeader.translatesAutoresizingMaskIntoConstraints = false
         previewCard.addSubview(previewHeader)
         inlineVideoContainer.backgroundColor = .black
-        inlineVideoContainer.layer.borderWidth = 1
-        inlineVideoContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        inlineVideoContainer.layer.cornerRadius = 12; inlineVideoContainer.layer.cornerCurve = .continuous
-        inlineVideoContainer.clipsToBounds = true
+        // 画面层所在容器不能裁剪：AVSampleBufferDisplayLayer 放进 clipsToBounds + cornerRadius
+        // 的容器里，在 iOS 16 上会整层不渲染（车机端正常、本机纯黑就是这种现象）。
+        inlineVideoContainer.layer.cornerRadius = 0
+        inlineVideoContainer.clipsToBounds = false
         inlineVideoContainer.translatesAutoresizingMaskIntoConstraints = false
         previewCard.addSubview(inlineVideoContainer)
+        // 圆角改用视觉遮罩：一圈圆角描边 + 四个卡片底色角块，盖住画面直角，效果同 12pt 圆角。
+        previewCornerOverlay.isUserInteractionEnabled = false
+        previewCornerOverlay.backgroundColor = .clear
+        previewCornerOverlay.layer.borderWidth = 1
+        previewCornerOverlay.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        previewCornerOverlay.layer.cornerRadius = 12
+        previewCornerOverlay.layer.cornerCurve = .continuous
+        previewCornerOverlay.translatesAutoresizingMaskIntoConstraints = false
+        inlineVideoContainer.addSubview(previewCornerOverlay)
+        let coverRadius: CGFloat = 12
+        let coverFill = previewCard.backgroundColor ?? .black
+        let covers: [(CGFloat, CGFloat)] = [(coverRadius, coverRadius), (0, coverRadius),
+                                            (coverRadius, 0), (0, 0)]
+        let coverAnchors: [(NSLayoutConstraint.Attribute, NSLayoutConstraint.Attribute)] = [
+            (.leading, .top), (.trailing, .top), (.leading, .bottom), (.trailing, .bottom)
+        ]
+        for (index, center) in covers.enumerated() {
+            let cover = UIView()
+            cover.isUserInteractionEnabled = false
+            cover.translatesAutoresizingMaskIntoConstraints = false
+            let shape = CAShapeLayer()
+            shape.frame = CGRect(x: 0, y: 0, width: coverRadius, height: coverRadius)
+            let path = UIBezierPath(rect: shape.frame)
+            path.append(UIBezierPath(arcCenter: CGPoint(x: center.0, y: center.1), radius: coverRadius,
+                                     startAngle: 0, endAngle: .pi * 2, clockwise: true))
+            shape.path = path.cgPath
+            shape.fillRule = .evenOdd
+            shape.fillColor = coverFill.cgColor
+            cover.layer.addSublayer(shape)
+            previewCornerOverlay.addSubview(cover)
+            let anchors = coverAnchors[index]
+            NSLayoutConstraint.activate([
+                cover.widthAnchor.constraint(equalToConstant: coverRadius),
+                cover.heightAnchor.constraint(equalToConstant: coverRadius),
+                NSLayoutConstraint(item: cover, attribute: anchors.0, relatedBy: .equal,
+                                   toItem: previewCornerOverlay, attribute: anchors.0, multiplier: 1, constant: 0),
+                NSLayoutConstraint(item: cover, attribute: anchors.1, relatedBy: .equal,
+                                   toItem: previewCornerOverlay, attribute: anchors.1, multiplier: 1, constant: 0)
+            ])
+        }
         NSLayoutConstraint.activate([
             previewHeader.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 16),
             previewHeader.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 18),
@@ -653,7 +694,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             inlineVideoContainer.topAnchor.constraint(equalTo: previewHeader.bottomAnchor, constant: 12),
             inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 14),
             inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -14),
-            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -14)
+            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -14),
+            previewCornerOverlay.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor),
+            previewCornerOverlay.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
+            previewCornerOverlay.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
+            previewCornerOverlay.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
         ])
         let metricTiles = [CWL("分辨率"), CWL("帧率"), CWL("码率")].enumerated().map { index, title -> UIView in
             let name = UILabel(); name.text = title
@@ -707,9 +752,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         connCardView = conn
         statsCardView = stats
         stack.insertArrangedSubview(previewCard, at: 4)
-        stack.insertArrangedSubview(metricsRow, at: 5)
-        stack.insertArrangedSubview(runStatusBar, at: 6)
-        stack.insertArrangedSubview(startupHint, at: 7)
+        stack.insertArrangedSubview(metricsRow, at: 7)
+        stack.insertArrangedSubview(runStatusBar, at: 8)
+        stack.insertArrangedSubview(startupHint, at: 9)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fill; videoActions.spacing = 10
         var fullscreenConfig = UIButton.Configuration.filled()
@@ -736,12 +781,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
-        stack.insertArrangedSubview(videoActions, at: 8)
+        stack.insertArrangedSubview(videoActions, at: 5)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.addArrangedSubview(pictureInPictureButton)
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
-        stack.insertArrangedSubview(controlBar, at: 9)
+        stack.insertArrangedSubview(controlBar, at: 6)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -978,6 +1023,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         compactStartWidth?.isActive = live
         launchStack?.alignment = live ? .center : .fill
         if !live { inlinePreviewWatchdog?.cancel() }
+        if let launch = launchStack, let host = launch.superview as? UIStackView {
+            host.removeArrangedSubview(launch)
+            if live {
+                host.addArrangedSubview(launch) // 概念稿：停止投屏在状态条下面
+            } else {
+                host.insertArrangedSubview(launch, at: min(3, host.arrangedSubviews.count))
+            }
+        }
         previewCardView?.isHidden = !live
         if live { inlineVideoContainer.isHidden = false }
         metricsRowView?.isHidden = !live
@@ -1253,6 +1306,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             videoSurface.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
         ]
         NSLayoutConstraint.activate(inlineVideoConstraints)
+        inlineVideoContainer.bringSubviewToFront(previewCornerOverlay)
     }
 
     @objc private func networkNameChanged() {
