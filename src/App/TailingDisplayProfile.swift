@@ -13,13 +13,6 @@ enum PandaFrameRate: Int, CaseIterable, Sendable {
     var bitrate: Int { 2_500_000 * rawValue / 25 }
 }
 
-enum PandaCanvas: Int, CaseIterable, Sendable {
-    case wide = 0, compatible = 1
-    var title: String { self == .wide ? "全宽 1600×770" : "兼容 800×480" }
-    var size: InstrumentFrameSize {
-        self == .wide ? InstrumentFrameSize(width: 1600, height: 770) : InstrumentFrameSize(width: 800, height: 480)
-    }
-}
 
 /// 车机输出的编码码率。自动档按 profile 的像素倍率从 2.5 Mbit/s 起算并随帧率放大；
 /// 手动档直接给定值。码率越高越清晰，也越吃车机 Wi-Fi 和解码能力。

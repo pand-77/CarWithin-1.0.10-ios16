@@ -41,7 +41,7 @@ enum TailingProtocol {
     /// Commands that require a response body retain their dedicated handlers.
     static func pandaExtensionReply(to request: Control, profile: TailingDisplayProfile) throws -> Data? {
         // 熊猫 MINI 车机（HUName EC-GJ-6858）在 10922 上会下发 0x00010470 功能清单
-        // （28947 字节 JSON），要一个 cmd+1 的空 ack 才继续；AE5i 档原来不在名单里，
+        // （28947 字节 JSON），要一个 cmd+1 的空 ack 才继续；熊猫档原来不在名单里，
         // 车机等 12 秒后去敲 10711 一次就放弃。
         guard profile == .pandaMini, request.command == 0x10470 else { return nil }
         switch request.command {

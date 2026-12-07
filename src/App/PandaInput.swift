@@ -140,35 +140,3 @@ enum PandaInputParsing {
 ///   被 CarPlay 占用，因此完全不映射。
 /// - `LEFT/RIGHT` 在 CarPlay 旋钮 HID 里没有对应方向，暂按「返回 / 选择」处理，
 ///   待实车确认再调。
-enum PandaButtonMapping {
-    static func control(for code: Int, type: Int) -> CarPlayControl? {
-        switch type {
-        case PandaKeyEventType.click:
-            switch code {
-            case PandaButtonCode.dpadUp: return .knobPrevious
-            case PandaButtonCode.dpadDown: return .knobNext
-            case PandaButtonCode.dpadLeft: return .back
-            case PandaButtonCode.dpadRight: return .select
-            case PandaButtonCode.dpadCenter: return .select
-            case PandaButtonCode.mediaNext: return .next
-            case PandaButtonCode.mediaPrevious: return .previous
-            case PandaButtonCode.mediaPlayPause: return .playPause
-            case PandaButtonCode.voiceAssistant, PandaButtonCode.talkie: return .siri
-            case PandaButtonCode.navigation, PandaButtonCode.mode,
-                 PandaButtonCode.appFront, PandaButtonCode.home: return .home
-            case PandaButtonCode.appBack: return .back
-            case PandaButtonCode.hookSwitch: return .hookSwitch
-            default: return nil
-            }
-        case PandaKeyEventType.longPress:
-            // 实测 AE6 Pro：长按确认键可正常唤出 Siri；BACK 属整车倒挡，不参与映射。
-            switch code {
-            // AE6 Pro 的 BACK 键是整车「倒车挡」，绝不能映射，否则骑行中会误挂倒挡。
-            case PandaButtonCode.dpadCenter: return .siri
-            default: return nil
-            }
-        default:
-            return nil
-        }
-    }
-}
