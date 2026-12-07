@@ -1,7 +1,7 @@
 // 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
 import Foundation
 
-/// 台铃 PXC 控制、ReqBase 配套通道和逐帧 JPEG。
+/// 熊猫 MINI 的 PXC 控制、ReqBase 配套通道和 H.264 帧封装。
 enum TailingProtocol {
     struct Control: Equatable {
         let command: UInt32
@@ -70,22 +70,12 @@ enum TailingProtocol {
         return Auxiliary(command: head.uint16LE(0), token: head.uint32LE(4), payload: payload)
     }
 
-    static func mediaConfiguration(size: InstrumentFrameSize, h264: Bool) -> Data {
+    static func mediaConfiguration(size: InstrumentFrameSize) -> Data {
         var payload = Data()
-        payload.appendLE(UInt32(h264 ? 2 : 1))
+        payload.appendLE(UInt32(2))
         payload.appendLE(UInt16(size.width))
         payload.appendLE(UInt16(size.height))
         return payload
-    }
-
-    static func jpeg(_ jpeg: Data) throws -> Data {
-        guard jpeg.count >= 4, jpeg.count <= 8 * 1_024 * 1_024,
-              jpeg.starts(with: [0xff, 0xd8]), jpeg.suffix(2) == Data([0xff, 0xd9]) else {
-            throw TailingError.protocolFailure(CWL("JPEG 不完整或过长"))
-        }
-        var data = Data()
-        data.appendLE(UInt32(jpeg.count)); data.append(jpeg)
-        return data
     }
 
     static func h264(_ accessUnit: Data, includePrefix: Bool) throws -> Data {

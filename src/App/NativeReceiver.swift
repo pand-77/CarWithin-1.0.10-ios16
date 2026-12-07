@@ -59,7 +59,6 @@ final class NativeReceiver {
     private let videoOutput = VideoOutputServer()
     private let zeeho = ZeehoOutput()
     var onZeehoState: ((String) -> Void)?
-    var onCarLinkState: ((String) -> Void)?
     /// Main thread: the primary browser's screen changed.
     var onBrowserDisplay: ((BrowserDisplay?, UUID?) -> Void)?
     /// Main thread: a browser keeps hitching.
@@ -78,16 +77,6 @@ final class NativeReceiver {
     private var receivedBrowserVideo = false
     var onVideoOutputState: ((String) -> Void)?
     var onFailure: (() -> Void)?
-
-    /// BMS updates are serialized with output startup; CoreGraphics images are
-    /// immutable and reused by the instrument encoder until the next update.
-    func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.zeeho.setBMSOverlay(image, configuration: configuration)
-        }
-    }
-
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
                preferredViewer: UUID? = nil) {
@@ -123,10 +112,8 @@ final class NativeReceiver {
                 self.zeeho.start(localAddress: configuration.address,
                     targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
                     profile: configuration.zeehoProfile, frameRate: configuration.zeehoFrameRate,
-                    qianjiang: false,
                     bitrateOverride: configuration.zeehoBitrate.bitsPerSecond,
                     encodeProfile: configuration.zeehoEncodeProfile,
-                    videoMode: configuration.zeehoVideoMode,
                     sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
                     onState: { [weak self] in self?.onZeehoState?($0) },
                     onLog: { [weak self] in self?.log($0) },

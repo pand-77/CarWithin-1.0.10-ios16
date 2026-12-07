@@ -14,15 +14,6 @@ enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     var bitrate: Int { 2_500_000 * rawValue / 25 }
 }
 
-enum ZeehoVideoMode: Int, CaseIterable, Sendable {
-    case transcode = 0, relay = 1
-    var title: String { self == .relay ? "H.264 直传（实验）" : "兼容转码" }
-    func effective(for rate: ZeehoFrameRate) -> Self {
-        // A compressed P-frame cannot be discarded to turn a 30 FPS source into 25 FPS.
-        rate == .fps25 ? .transcode : self
-    }
-}
-
 enum ZeehoCanvas: Int, CaseIterable, Sendable {
     case wide = 0, compatible = 1
     var title: String { self == .wide ? "全宽 1600×770" : "兼容 800×480" }
@@ -47,51 +38,6 @@ enum ZeehoEncodeProfile: Int, CaseIterable, Sendable {
     var title: String { self == .baseline ? CWL("Baseline（兼容）") : CWL("Main（更清晰）") }
 }
 
-/// A bounded compressed-frame FIFO. On overflow, discard the dependent GOP and wait for IDR.
-/// The owner supplies synchronization and SPS/PPS with every keyframe.
-struct ZeehoRelayBuffer {
-    private var frames: [Data] = []
-    private var bytes = 0
-    private(set) var waitingForKeyframe = true
-    private(set) var discardedGroups = 0
-    let maximumFrames: Int
-    let maximumBytes: Int
-
-    init(maximumFrames: Int = 30, maximumBytes: Int = 8 * 1024 * 1024) {
-        precondition(maximumFrames > 0 && maximumBytes > 0)
-        self.maximumFrames = maximumFrames
-        self.maximumBytes = maximumBytes
-    }
-
-    mutating func reset() {
-        frames.removeAll(keepingCapacity: true)
-        bytes = 0
-        waitingForKeyframe = true
-    }
-
-    /// True means that a new keyframe is required. Never retain a dependent tail after overflow.
-    mutating func append(_ data: Data, keyframe: Bool) -> Bool {
-        if data.count > maximumBytes {
-            reset(); discardedGroups += 1
-            return true
-        }
-        if frames.count >= maximumFrames || bytes + data.count > maximumBytes {
-            reset(); discardedGroups += 1
-        }
-        guard !waitingForKeyframe || keyframe else { return true }
-        waitingForKeyframe = false
-        frames.append(data); bytes += data.count
-        return false
-    }
-
-    mutating func pop() -> Data? {
-        guard !frames.isEmpty else { return nil }
-        let result = frames.removeFirst()
-        bytes -= result.count
-        return result
-    }
-}
-
 struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
     let width: Int
     let height: Int
@@ -110,8 +56,6 @@ enum TailingDisplayProfile: Equatable, Sendable {
     /// 熊猫 MINI 车机（HUName EC-GJ-6858，亿连/YL 家族）：媒体身份握手时上报面板 1024×500，
     /// 官方 App 实发 1024×496。画布取 1024×496：源与编码输出等值，不缩放、四周不留黑边。
     case zeehoAE5i
-
-    var isZeeho: Bool { true }
 
     /// CarPlay starts producing frames before the instrument reports its media dimensions.
     var preferredSize: InstrumentFrameSize { InstrumentFrameSize(width: 1024, height: 496) }

@@ -27,13 +27,10 @@ struct ReceiverConfiguration {
     var zeehoHandlebarInput = false
     var zeehoProfile: TailingDisplayProfile = .zeehoAE5i
     var zeehoFrameRate: ZeehoFrameRate = .fps25
-    var zeehoVideoMode: ZeehoVideoMode = .transcode
     /// 新一代 6.2 寸（AE4i Pro+）可单独调的码率与 H.264 档位。
     var zeehoBitrate: ZeehoBitrate = .auto
     var zeehoEncodeProfile: ZeehoEncodeProfile = .baseline
     var tailingPhoneInfo: TailingPhoneInfo?
-    var carLinkRelayAddress: String?
-    static let carLinkRelayPort: UInt16 = 24890
     /// Physical width declared to the iPhone; larger values fit more (smaller) icons per page.
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
     /// Where CarPlay draws inside the width×height frame; the rest stays black.
@@ -147,12 +144,6 @@ struct ReceiverConfiguration {
                   !zeehoAddress.hasPrefix("127."), !zeehoAddress.hasPrefix("0."),
                   !zeehoAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
                 throw ConfigurationError(CWL("请输入有效的极核仪表 IPv4 地址，与本机 IP 不同。"))
-            }
-        }
-        if let carLinkRelayAddress {
-            var address = in_addr()
-            guard inet_pton(AF_INET, carLinkRelayAddress, &address) == 1 else {
-                throw ConfigurationError(CWL("请输入 CarLink 中继的 IPv4 地址。"))
             }
         }
         guard requiresWiFiCredentials else { return }

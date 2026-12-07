@@ -6,21 +6,12 @@ import VideoToolbox
 final class ZeehoOutput {
     private let queue = DispatchQueue(label: "CarWithin.zeeho", qos: .userInitiated)
     private var session: Session?
-    private var bmsImage: CGImage?
-    private var bmsConfiguration = ANTBMSCardConfiguration()
-
-    func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
-        bmsImage = image; bmsConfiguration = configuration
-        let current = session
-        queue.async { current?.setBMSOverlay(image, configuration: configuration) }
-    }
-
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-               frameRate: ZeehoFrameRate = .fps25, qianjiang: Bool = false,
+               frameRate: ZeehoFrameRate = .fps25,
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
-               videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
+               sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void, onInput: ((ZeehoInputEvent) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
@@ -33,18 +24,14 @@ final class ZeehoOutput {
             ? kVTProfileLevel_H264_Main_AutoLevel
             : kVTProfileLevel_H264_Baseline_AutoLevel
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
-                           profile: profile, frameRate: frameRate, qianjiang: qianjiang, videoMode: videoMode,
+                           profile: profile, frameRate: frameRate,
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
                            onState: onState, onLog: onLog, onInput: onInput,
                            requestKeyframe: requestKeyframe)
         session = next
-        let overlay = bmsImage, configuration = bmsConfiguration
-        queue.async {
-            next.setBMSOverlay(overlay, configuration: configuration)
-            next.start()
-        }
+        queue.async { next.start() }
     }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
@@ -79,7 +66,6 @@ final class ZeehoOutput {
         private let targetIP: String
         private let profile: TailingDisplayProfile
         private let phone: TailingPhoneInfo
-        private let qianjiang: Bool
         private let onInput: ((ZeehoInputEvent) -> Void)?
         private let frameRate: ZeehoFrameRate
         private let sourceSize: InstrumentFrameSize
@@ -87,17 +73,6 @@ final class ZeehoOutput {
         private let prioritizeQuality: Bool
         private let profileLevel: CFString
         private let encodeProfileName: String
-        private var usesRelay: Bool
-        private var isRelaying: Bool { lock.withLock { usesRelay } }
-        private let relayCondition = NSCondition()
-        private var relayBuffer = ZeehoRelayBuffer()
-        private var relayParameters = VideoParameterSets(codec: .h264)
-        private var relayValidated = false
-        private var relayError: Error?
-        private var relayInputFrames = 0
-        private var relayKeyframeRequestedAt = -Double.infinity
-        private var relayPullTime = 0.0
-        private var relayWriteTime = 0.0
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
@@ -120,8 +95,8 @@ final class ZeehoOutput {
         private var directFailures = 0
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-             frameRate: ZeehoFrameRate, qianjiang: Bool,
-             videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
+             frameRate: ZeehoFrameRate,
+             sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onInput: ((ZeehoInputEvent) -> Void)?, requestKeyframe: @escaping () -> Void) {
@@ -132,35 +107,16 @@ final class ZeehoOutput {
             self.prioritizeQuality = prioritizeQuality
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
-            self.usesRelay = false
             self.localIP = localAddress
             self.targetIP = targetAddress
             self.profile = profile
             self.phone = phone
-            self.qianjiang = qianjiang
             self.onInput = onInput
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
-                profile: profile, phone: phone, qianjiang: qianjiang, onInput: onInput, log: onLog)
+                profile: profile, phone: phone, onInput: onInput, log: onLog)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
-        }
-
-        // Output-queue only. Once compositing is needed, remain in transcode
-        // until the next session to avoid switching codecs on a dependent P-frame.
-        func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
-            canvas.setBMSOverlay(image, configuration: configuration)
-            guard image != nil else { return }
-            let switched = lock.withLock {
-                guard usesRelay else { return false }
-                usesRelay = false
-                return true
-            }
-            if switched {
-                relayCondition.lock(); relayCondition.broadcast(); relayCondition.unlock()
-                onLog(CWL("BMS 电池卡片已启用，本次极核输出自动改用兼容转码"))
-                requestKeyframe()
-            }
         }
 
         func start() {
@@ -204,7 +160,7 @@ final class ZeehoOutput {
                 onLog(CWL("极核重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
             }
             return TailingConnection(localIP: localIP, targetIP: target, profile: profile, phone: phone,
-                qianjiang: qianjiang, onInput: onInput, log: onLog)
+                onInput: onInput, log: onLog)
         }
 
         // 一次完整的“连接 + 推流”尝试；抛错交给 start() 的保活循环重连。
@@ -214,15 +170,6 @@ final class ZeehoOutput {
             connectedAt = ProcessInfo.processInfo.systemUptime
             directFailures = 0
             report("仪表已连接 · \(size)，等待 CarPlay 画面…")
-            if isRelaying, sourceSize != size {
-                lock.withLock { usesRelay = false }
-                onLog("直传尺寸 \(sourceSize) 与仪表 \(size) 不同，本次改用兼容转码")
-                requestKeyframe()
-            }
-            if isRelaying {
-                onLog("极核使用 H.264 原码流直传，不执行手机端解码、缩放或编码；仪表兼容性需实测")
-                try runRelay(size: size)
-            }
             if active {
                 onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
                 var first = true
@@ -271,16 +218,10 @@ final class ZeehoOutput {
 
         func cancel() {
             lock.withLock { cancelled = true }
-            relayCondition.lock(); relayCondition.broadcast(); relayCondition.unlock()
             connection.close()
         }
 
         func append(_ data: Data, keyframe: Bool) {
-            if isRelaying {
-                guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
-                appendRelay(data)
-                return
-            }
             let (accepted, needsKeyframe) = lock.withLock {
                 guard !cancelled, acceptingFrames else { return (false, false) }
                 if queued >= 6 {
@@ -299,94 +240,6 @@ final class ZeehoOutput {
                 defer { lock.withLock { queued -= 1 } }
                 guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
                 decode(data, keyframe: keyframe)
-            }
-        }
-
-        private func appendRelay(_ data: Data) {
-            var needsKeyframe = false
-            relayCondition.lock()
-            defer {
-                relayCondition.signal(); relayCondition.unlock()
-                if needsKeyframe { requestRelayKeyframe() }
-            }
-            do {
-                var picture: [Data] = []
-                for unit in try AnnexB.units(in: data) {
-                    if VideoCodec.h264.parameterSet(unit) != nil {
-                        if relayParameters.absorb(unit) {
-                            relayBuffer.reset(); relayValidated = false
-                        }
-                    } else { picture.append(unit) }
-                }
-                guard relayParameters.isComplete else { needsKeyframe = true; return }
-                if !relayValidated {
-                    let units = relayParameters.ordered.map { $0 as NSData }
-                    let pointers = units.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
-                    var description: CMVideoFormatDescription?
-                    let status = CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault,
-                        parameterSetCount: pointers.count, parameterSetPointers: pointers,
-                        parameterSetSizes: units.map(\.length), nalUnitHeaderLength: 4, formatDescriptionOut: &description)
-                    guard status == noErr, let description else { throw ConfigurationError("H.264 直传参数无效（\(status)），请改用兼容转码") }
-                    let dimensions = CMVideoFormatDescriptionGetPresentationDimensions(description,
-                        usePixelAspectRatio: false, useCleanAperture: true)
-                    let actual = InstrumentFrameSize(width: Int(dimensions.width.rounded()), height: Int(dimensions.height.rounded()))
-                    guard actual == sourceSize else { throw ConfigurationError("H.264 源尺寸 \(actual) 与直传尺寸 \(sourceSize) 不同，请改用兼容转码") }
-                    relayValidated = true
-                    onLog("极核直传源规格：\(try relayParameters.codecString()) · \(actual)")
-                }
-                guard picture.contains(where: { [1, 5].contains(Int(VideoCodec.h264.nalType($0) ?? 0)) }) else { return }
-                relayInputFrames += 1
-                let keyframe = picture.contains { VideoCodec.h264.isRandomAccess($0) }
-                var frame = Data()
-                for unit in (keyframe ? relayParameters.ordered : []) + picture {
-                    frame.append(contentsOf: [0, 0, 0, 1]); frame.append(unit)
-                }
-                needsKeyframe = relayBuffer.append(frame, keyframe: keyframe)
-            } catch {
-                relayError = error
-            }
-        }
-
-        private func requestRelayKeyframe() {
-            let now = ProcessInfo.processInfo.systemUptime
-            relayCondition.lock()
-            let needed = now - relayKeyframeRequestedAt >= 1
-            if needed { relayKeyframeRequestedAt = now }
-            relayCondition.unlock()
-            if needed, active { requestKeyframe() }
-        }
-
-        private func nextRelayFrame() throws -> Data? {
-            relayCondition.lock(); defer { relayCondition.unlock() }
-            if let error = relayError { throw error }
-            if let frame = relayBuffer.pop() { return frame }
-            _ = relayCondition.wait(until: Date(timeIntervalSinceNow: 0.5))
-            if let error = relayError { throw error }
-            return relayBuffer.pop()
-        }
-
-        private func runRelay(size: InstrumentFrameSize) throws {
-            var lastPicture = ProcessInfo.processInfo.systemUptime
-            while active && isRelaying {
-                try connection.checkHealth()
-                guard let frame = try nextRelayFrame() else {
-                    guard active, isRelaying else { break }
-                    requestRelayKeyframe()
-                    if ProcessInfo.processInfo.systemUptime - lastPicture >= 10 {
-                        throw ConfigurationError("H.264 直传连续 10 秒未收到完整源画面，请查看锁屏前后日志或改用兼容转码")
-                    }
-                    continue
-                }
-                guard active else { break }
-                let pullStarted = ProcessInfo.processInfo.systemUptime
-                try connection.waitForH264Request()
-                let writeStarted = ProcessInfo.processInfo.systemUptime
-                try connection.sendH264(frame)
-                let now = ProcessInfo.processInfo.systemUptime
-                relayPullTime += writeStarted - pullStarted
-                relayWriteTime += now - writeStarted
-                lastPicture = now
-                reportFrameSent(size: size)
             }
         }
 
@@ -490,12 +343,8 @@ final class ZeehoOutput {
             let now = ProcessInfo.processInfo.systemUptime
             if !sentPicture {
                 sentPicture = true
-                if isRelaying {
-                    onLog("极核首帧已发送 · \(size) · H.264 直传 · 源目标 \(frameRate.rawValue) FPS · 码率由 CarPlay 决定")
-                } else {
-                    let actual = String(format: "%.1f", Double(bitrate) / 1_000_000)
-                    onLog("极核首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
-                }
+                let actual = String(format: "%.1f", Double(bitrate) / 1_000_000)
+                onLog("极核首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
             }
             if let started = lastReply {
                 counter &+= 1
@@ -504,23 +353,11 @@ final class ZeehoOutput {
                     let rate = Double(counter) / duration
                     onLog(String(format: "极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
                                  rate, frameRate.rawValue, duration, counter))
-                    if isRelaying {
-                        relayCondition.lock()
-                        let inputs = relayInputFrames
-                        let discarded = relayBuffer.discardedGroups
-                        relayInputFrames = 0
-                        relayCondition.unlock()
-                        onLog(String(format: "极核直传输入 %.1f FPS，拉帧等待 %.1f ms/帧，写入 %.1f ms/帧，累计丢弃积压帧组 %d",
-                            Double(inputs) / duration, relayPullTime * 1000 / Double(counter), relayWriteTime * 1000 / Double(counter), discarded))
-                        relayPullTime = 0; relayWriteTime = 0
-                    }
                     counter = 0
                     lastReply = now
                 }
             } else {
                 lastReply = now
-                relayCondition.lock(); relayInputFrames = 0; relayCondition.unlock()
-                relayPullTime = 0; relayWriteTime = 0
             }
             report("正在投屏 · \(size) · H.264 · 目标 \(frameRate.rawValue) FPS")
         }
@@ -556,7 +393,6 @@ final class ZeehoOutput {
             encoder = nil
             latest = nil
             canvas.reset()
-            relayCondition.lock(); relayBuffer.reset(); relayCondition.broadcast(); relayCondition.unlock()
         }
     }
 }
