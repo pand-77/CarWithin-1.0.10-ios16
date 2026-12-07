@@ -85,12 +85,11 @@ jobs:
             echo "run: $GITHUB_RUN_ID"
             echo "time: $(date -u +%FT%TZ)"
             echo "== error lines =="
-            grep -nE "error:|fatal error:|BUILD FAILED|The following build commands failed|Command .* failed" ../work/*/*/src/build.log 2>/dev/null | head -100
-            grep -nE "error:|fatal error:|BUILD FAILED" "$GITHUB_WORKSPACE/src/build.log" 2>/dev/null | head -100
+            grep -nE "error:|fatal error:|BUILD FAILED|The following build commands failed" "$GITHUB_WORKSPACE/src/build.log" 2>/dev/null | head -100
             echo "== tail 80 =="
             tail -n 80 "$GITHUB_WORKSPACE/src/build.log" 2>/dev/null
           } > last-failure.txt
           git init -q -b ci-log .
           git add last-failure.txt
           git -c user.name=ci -c user.email=ci@local commit -qm "failure $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-log 2>&1 | tail -3
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" ci-log 2>&1 | tail -3
