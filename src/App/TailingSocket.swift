@@ -79,7 +79,7 @@ final class TailingSocket: @unchecked Sendable {
         let fd = try duplicate()
         defer { release(fd) }
         while true {
-            try wait(fd, events: Int16(POLLIN), deadline: nil, operation: CWL("等待仪表连接"))
+            try wait(fd, events: Int16(POLLIN), deadline: nil, operation: CWL("等待车机连接"))
             var address = sockaddr_in()
             var length = socklen_t(MemoryLayout<sockaddr_in>.size)
             let accepted = withUnsafeMutablePointer(to: &address) {
@@ -112,7 +112,7 @@ final class TailingSocket: @unchecked Sendable {
         var data = Data(count: count)
         var offset = 0
         while offset < count {
-            try wait(fd, events: Int16(POLLIN), deadline: deadline, operation: CWL("接收仪表数据"))
+            try wait(fd, events: Int16(POLLIN), deadline: deadline, operation: CWL("接收车机数据"))
             let received = data.withUnsafeMutableBytes { bytes in
                 Darwin.recv(fd, bytes.baseAddress!.advanced(by: offset), count - offset, 0)
             }
@@ -137,7 +137,7 @@ final class TailingSocket: @unchecked Sendable {
         let deadline = Self.now + timeout
         var offset = 0
         while offset < data.count {
-            try wait(fd, events: Int16(POLLOUT), deadline: deadline, operation: CWL("发送仪表数据"))
+            try wait(fd, events: Int16(POLLOUT), deadline: deadline, operation: CWL("发送车机数据"))
             let sent = data.withUnsafeBytes {
                 Darwin.send(fd, $0.baseAddress!.advanced(by: offset), data.count - offset, 0)
             }

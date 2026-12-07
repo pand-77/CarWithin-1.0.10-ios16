@@ -1,10 +1,10 @@
 import Foundation
 
-/// 极核（ZEEHO）仪表把件按键与触摸事件。
+/// 极核（ZEEHO）车机把件按键与触摸事件。
 ///
 /// 车机固件（`cf_easyconnect`）把车把按键的 `mii::Input::KeyCode` 映射成 `ECBtnCode`，
 /// 再把 `KeyPressType` 转成 `ECBtnEventType`，通过 PXC 控制通道 `0x10350` 发给手机；
-/// 辅助通道 `0x20` 则是仪表屏触摸/按键事件。两者都交给投屏输出，由 `NativeReceiver`
+/// 辅助通道 `0x20` 则是车机屏触摸/按键事件。两者都交给投屏输出，由 `NativeReceiver`
 /// 转成 CarPlay HID。
 ///
 /// 按键码表与按键类型的对应关系，来自抖音博主「专业拧瓶盖员」

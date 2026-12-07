@@ -128,11 +128,11 @@ enum TailingError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .protocolFailure(let text): return CWL("仪表协议错误：{1}", [text])
-        case .timeout(let text): return CWL("仪表连接超时：{1}", [text])
-        case .closed: return CWL("仪表会话已关闭")
+        case .protocolFailure(let text): return CWL("车机协议错误：{1}", [text])
+        case .timeout(let text): return CWL("车机连接超时：{1}", [text])
+        case .closed: return CWL("车机会话已关闭")
         case .channel(let name, let error): return "\(name)：\(error.localizedDescription)"
-        case .system(let text, let code): return CWL("仪表{1}失败（{2}）", [String(describing: text), String(describing: code)])
+        case .system(let text, let code): return CWL("车机{1}失败（{2}）", [String(describing: text), String(describing: code)])
         }
     }
 }

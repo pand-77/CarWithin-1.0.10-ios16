@@ -8,7 +8,7 @@ enum H264AnnexB {
         guard !bytes.isEmpty else { return data }
         // VideoToolbox 输出始终是 AVCC。不能用"开头像起始码"来猜格式：
         // 长度 256–511 字节的 NAL，其 4 字节长度前缀是 00 00 01 xx，会被误判成 Annex-B
-        // 而原样发出，仪表解出损坏的 P 帧，表现为重影、拖影和卡顿。
+        // 而原样发出，车机解出损坏的 P 帧，表现为重影、拖影和卡顿。
 
         var result = Data()
         result.reserveCapacity(bytes.count + 16)

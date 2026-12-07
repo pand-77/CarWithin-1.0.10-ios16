@@ -4,7 +4,7 @@ import CoreGraphics
 enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     case fps25 = 25
     case fps30 = 30
-    /// 贴着仪表拉帧上限跑的两档：波动比「目标 60、实际 40–55」更均匀。
+    /// 贴着车机拉帧上限跑的两档：波动比「目标 60、实际 40–55」更均匀。
     case fps45 = 45
     case fps50 = 50
     case fps60 = 60
@@ -22,8 +22,8 @@ enum ZeehoCanvas: Int, CaseIterable, Sendable {
     }
 }
 
-/// 仪表输出的编码码率。自动档按 profile 的像素倍率从 2.5 Mbit/s 起算并随帧率放大；
-/// 手动档直接给定值。码率越高越清晰，也越吃仪表 Wi-Fi 和解码能力。
+/// 车机输出的编码码率。自动档按 profile 的像素倍率从 2.5 Mbit/s 起算并随帧率放大；
+/// 手动档直接给定值。码率越高越清晰，也越吃车机 Wi-Fi 和解码能力。
 enum ZeehoBitrate: Int, CaseIterable, Sendable {
     case auto = 0, m2 = 2, m3 = 3, m12 = 12, m15 = 15, m18 = 18, m24 = 24, m30 = 30
 
@@ -60,7 +60,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
     /// CarPlay starts producing frames before the instrument reports its media dimensions.
     var preferredSize: InstrumentFrameSize { InstrumentFrameSize(width: 1024, height: 496) }
 
-    /// 编码码率随仪表输出像素数放大。
+    /// 编码码率随车机输出像素数放大。
     var bitrateScale: Double { 1.5 }
 
     /// 2 倍屏上的文字边缘对量化很敏感，编码时优先画质而不是编码速度。

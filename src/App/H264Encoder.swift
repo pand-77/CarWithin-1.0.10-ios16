@@ -32,7 +32,7 @@ private let h264CompressionCallback: VTCompressionOutputCallback = { reference, 
 
     do {
         // NotSync 位于"样本附件数组"中，不是 CMSampleBuffer 级附件；
-        // 用 CMGetAttachment 读永远是 nil，会把每个 P 帧都当成关键帧发给仪表
+        // 用 CMGetAttachment 读永远是 nil，会把每个 P 帧都当成关键帧发给车机
         var notSync = false
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
             as? [[CFString: Any]],
@@ -103,7 +103,7 @@ final class H264Encoder {
     private var session: VTCompressionSession?
     private let callbackBox = H264CallbackBox()
     private let fps: Int
-    /// 高像素密度仪表（2048×968 的 2 倍屏）文字边缘对量化更敏感；打开后不再让编码器优先速度。
+    /// 高像素密度车机（2048×968 的 2 倍屏）文字边缘对量化更敏感；打开后不再让编码器优先速度。
     private let prioritizeQuality: Bool
 
     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeQuality: Bool = false,

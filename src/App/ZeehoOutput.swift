@@ -120,7 +120,7 @@ final class ZeehoOutput {
         }
 
         func start() {
-            report(CWL("正在连接极核仪表…"))
+            report(CWL("正在连接极核车机…"))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
                 while active {
@@ -169,9 +169,9 @@ final class ZeehoOutput {
             guard active else { return }
             connectedAt = ProcessInfo.processInfo.systemUptime
             directFailures = 0
-            report("仪表已连接 · \(size)，等待 CarPlay 画面…")
+            report("车机已连接 · \(size)，等待 CarPlay 画面…")
             if active {
-                onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
+                onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")
                 var first = true
                 var nextFrame = ProcessInfo.processInfo.systemUptime
                 while active {

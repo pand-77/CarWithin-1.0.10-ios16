@@ -69,7 +69,7 @@ struct TailingIdentity {
     func sign(_ huid: String) throws -> Data {
         let message = Data(huid.utf8)
         guard !message.isEmpty, message.count <= SecKeyGetBlockSize(key) - 11 else {
-            throw TailingError.protocolFailure(CWL("仪表身份长度异常"))
+            throw TailingError.protocolFailure(CWL("车机身份长度异常"))
         }
         // 协议是原始 HUID 加 PKCS#1 type 1 填充，不是 SHA 摘要签名。
         var error: Unmanaged<CFError>?

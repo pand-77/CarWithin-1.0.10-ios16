@@ -215,7 +215,7 @@ final class NativeReceiver {
         queue.async { [weak self] in
             guard let self, self.generation == generation, self.activeMedia != nil else { return }
             if case let .touch(x, y, slot, down) = event {
-                // 仪表触摸坐标用的是它自己的面板尺寸（熊猫 MINI 上报 1024×500），
+                // 车机触摸坐标用的是它自己的面板尺寸（熊猫 MINI 上报 1024×500），
                 // 这里先归一化，再交给 touches() 按 CarPlay 画布换算，两处不重复写像素。
                 let nx = min(max(Double(x) / 1024.0, 0), 1)
                 let ny = min(max(Double(y) / 500.0, 0), 1)
@@ -239,7 +239,7 @@ final class NativeReceiver {
                 control = .siri
             default: return
             }
-            self.log("极核仪表按键 → " + control.title)
+            self.log("极核车机按键 → " + control.title)
             self.pressOnQueue(control)
         }
     }

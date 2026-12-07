@@ -166,7 +166,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let index = headUnitOutput.selectedSegmentIndex
         return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .zeehoAE5i
     }
-    /// 仪表自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
+    /// 车机自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
     private var pausesLocalPreviewWhenInactive: Bool { true }
     // 熊猫 MINI（本机 CarPlay）：不再强制 audioEnabled。
     // 「由 iPhone 输出」= 不向 iPhone 声明音频，CarPlay 的声音留在系统里按路由走（车机蓝牙 A2DP）。
@@ -563,8 +563,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         stack.insertArrangedSubview(bottomBar, at: 5)
 
-        configureConnectionCard(zeehoCard, title: "熊猫 MINI 仪表", symbol: "scooter", color: .systemBlue,
-            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若仪表没出画，保持 Panda 运行，再去极核 APP 打开仪表投屏导航。仪表出画后立刻切回或划掉极核 APP。"), status: zeehoCardStatus)
+        configureConnectionCard(zeehoCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
+            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去极核 APP 打开车机投屏导航。车机出画后立刻切回或划掉极核 APP。"), status: zeehoCardStatus)
         let zeehoSettings = UIButton(type: .system)
         zeehoSettings.configuration = .tinted()
         zeehoSettings.configuration?.title = CWL("连接设置")
@@ -1283,7 +1283,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
         statusLabel.text = waitingForVehicle
-            ? CWL("正在连接车辆。请在系统设置加入仪表 Wi-Fi。")
+            ? CWL("正在连接车辆。请在系统设置加入车机 Wi-Fi。")
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self] in
@@ -1445,7 +1445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self, self.running, self.skippedLocalVideo else { return }
                 self.videoSurface.suspendForExternalOutput()
             }
-            log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
+            log("极核车机继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
             return
         }
         pictureInPicture.awaitAutomaticStart()
@@ -1730,19 +1730,15 @@ extension ReceiverViewController {
                     .guide(CWL("选择同名预设"), icon: ("list.bullet", .systemBlue),
                            CWL("回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 与网络」添加。"))
                 ]),
-                SettingsSection(CWL("2. 选一种输出"), [
-                    .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
-                           CWL("车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
-                    .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
-                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。"))
+                SettingsSection(CWL("2. 启动投屏"), [
+                    .guide(CWL("让车机进入投屏页"), icon: ("car.fill", .systemIndigo),
+                           CWL("车机和 iPhone 连同一个 Wi-Fi。在 Panda 点「启动 CarPlay」，保持 App 在前台，再去车机上打开投屏导航。"))
                 ]),
                 SettingsSection(CWL("3. 常见问题"), [
                     .guide(CWL("卡在正在连接"), icon: ("arrow.clockwise", .systemOrange),
                            CWL("核对 iPhone 连的 Wi-Fi 和预设是否同名。仍连不上，关开一次 Wi-Fi，回到 App 重新启动。")),
-                    .guide(CWL("网页打不开或没有画面"), icon: ("exclamationmark.circle", .systemOrange),
-                           CWL("先核对两台设备的 Wi-Fi 和首页地址。能打开但没画面时，先试 HTTP，再把画面设为 H.264、720P、30 帧。")),
-                    .guide(CWL("仪表没有画面"), icon: ("display", .systemPurple),
-                           CWL("确认选对仪表型号、仪表已打开投屏，并在「输出设置」核对仪表 IP。先结束其他投屏。"))
+                    .guide(CWL("车机没有画面"), icon: ("display", .systemPurple),
+                           CWL("确认车机已打开投屏页、和 iPhone 在同一 Wi-Fi；在「输出设置」可固定车机 IP，其余情况用自动匹配。"))
                 ])
             ]
         }
@@ -1786,7 +1782,7 @@ extension ReceiverViewController {
         page(CWL("画面")) { [unowned self] in
             [
                 SettingsSection(headUnitOutput.selectedTitle, [
-                    .info(CWL("仪表画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS"),
+                    .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS"),
                     .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl)
                 ]),
                 SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])

@@ -67,16 +67,16 @@ final class TailingConnection: @unchecked Sendable {
         condition.lock(); identity = loaded; condition.unlock()
         var discoveredSocket: TailingSocket?
         if targetIP.isEmpty {
-            log("极核正在自动查找仪表 IP，本机 Wi-Fi 地址 \(localIP)")
+            log("极核正在自动查找车机 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
             targetIP = discovered.address
             UserDefaults.standard.set(targetIP, forKey: "zeehoLastGoodIP")
             discoveredSocket = discovered.socket
-            log("极核发现仪表候选地址 \(targetIP)，正在验证 PXC 投屏请求")
+            log("极核发现车机候选地址 \(targetIP)，正在验证 PXC 投屏请求")
         }
         try checkHealth()
-        // 先全部监听，再请求仪表反向连接；不使用所有网卡的通配地址。
+        // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
         var listeners: [(UInt16, TailingSocket)] = []
         for port in [ports.control, ports.auxiliary, ports.video] {
             let server = try tracked(TailingSocket.create())
@@ -116,7 +116,7 @@ final class TailingConnection: @unchecked Sendable {
             let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 3) }
             guard reply.command == 0x70000011,
                   try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
-                throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
+                throw TailingError.protocolFailure(CWL("车机未接受 iOS 投屏请求"))
             }
             UserDefaults.standard.set(targetIP, forKey: "zeehoLastGoodIP")
         }
@@ -131,17 +131,17 @@ final class TailingConnection: @unchecked Sendable {
             let wake = Date().addingTimeInterval(0.5)
             let until = wake < deadline ? wake : deadline
             if !condition.wait(until: until), Date() >= deadline {
-                throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏"))
+                throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启车机投屏"))
             }
             if video == nil, Date().timeIntervalSince(halfStarted) > 6 {
                 throw TailingError.timeout(CWL("车机未在 6 秒内回连视频通道 10710，主动重连"))
             }
         }
         try checkLocked()
-        guard let mediaSize else { throw TailingError.protocolFailure("仪表启动了视频但未协商画面尺寸") }
+        guard let mediaSize else { throw TailingError.protocolFailure("车机启动了视频但未协商画面尺寸") }
         UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
-        log("极核仪表连接地址 \(targetIP)，PXC 握手及媒体协商通过")
-        log("极核 媒体协商完成，等待仪表逐帧请求")
+        log("极核车机连接地址 \(targetIP)，PXC 握手及媒体协商通过")
+        log("极核 媒体协商完成，等待车机逐帧请求")
         return mediaSize
     }
 
@@ -235,7 +235,7 @@ final class TailingConnection: @unchecked Sendable {
         return socket
     }
 
-    /// 输入诊断：按字节打印仪表发来的输入帧，用来确认按键/触摸的真实格式。
+    /// 输入诊断：按字节打印车机发来的输入帧，用来确认按键/触摸的真实格式。
     private func logInput(_ name: String, _ payload: Data) {
         let head = payload.prefix(48).map { String(format: "%02x", $0) }.joined(separator: " ")
         log("[输入诊断] \(name) \(payload.count) 字节: \(head)\(payload.count > 48 ? " …" : "")")
@@ -313,9 +313,9 @@ final class TailingConnection: @unchecked Sendable {
                 break
             case 0x103e0:
                 // 0x103e1 是收件确认。序列号校验结果使用独立命令。
-                log(CWL("极核收到序列号校验请求，等待仪表继续媒体协商"))
+                log(CWL("极核收到序列号校验请求，等待车机继续媒体协商"))
             case 0x10350 where onInput != nil:
-                // 极核把件按键：{"code":ECBtnCode,"type":ECBtnEventType}；不确认时仪表会重发。
+                // 极核把件按键：{"code":ECBtnCode,"type":ECBtnEventType}；不确认时车机会重发。
                 if let button = ZeehoInputParsing.parseButton(request.payload) {
                     log(String(format: CWL("极核按键 %@（0x%04X），事件 %@"),
                                ZeehoButtonCode.name(button.code), button.code,
@@ -329,7 +329,7 @@ final class TailingConnection: @unchecked Sendable {
                 let object = try TailingProtocol.object(request.payload)
                 guard let name = object["HUName"] as? String, !name.isEmpty, name.utf8.count <= 128,
                       let huid = object["HUID"] as? String, !huid.isEmpty else {
-                    throw TailingError.protocolFailure(CWL("仪表设备资料不完整"))
+                    throw TailingError.protocolFailure(CWL("车机设备资料不完整"))
                 }
                 condition.lock(); let identity = self.identity; condition.unlock()
                 guard let identity else { throw TailingError.closed }
@@ -347,7 +347,7 @@ final class TailingConnection: @unchecked Sendable {
                 condition.lock()
                 self.huid = huid; signedHUID = signature; condition.broadcast()
                 condition.unlock()
-                log(CWL("仪表报告 HUName={1}，已回应本机 RSA2048 身份", [String(describing: name.debugDescription)]))
+                log(CWL("车机报告 HUName={1}，已回应本机 RSA2048 身份", [String(describing: name.debugDescription)]))
                 continue
             case 0x10450:
                 let time = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -360,7 +360,7 @@ final class TailingConnection: @unchecked Sendable {
                 // 仍等待身份、媒体配置与启动三个必要条件，不触发额外状态发送。
                 if !reportedUnsupported {
                     reportedUnsupported = true
-                    log(CWL("仪表报告不支持某项控制消息，继续核对必要媒体协商"))
+                    log(CWL("车机报告不支持某项控制消息，继续核对必要媒体协商"))
                 }
                 continue
             case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:
@@ -405,7 +405,7 @@ final class TailingConnection: @unchecked Sendable {
             try replyControl(socket, request, payload: payload)
             if request.command == 0x20000 && !reverseStarted {
                 reverseStarted = true
-                log("仪表请求开屏通道 0x20000，开始回送能力与投屏通知")
+                log("车机请求开屏通道 0x20000，开始回送能力与投屏通知")
                 try sendControl(socket, command: 0x204c0, identifier: 1, object: ["state": 0, "msg": ""])
                 try sendControl(socket, command: 0x20020, identifier: 2, object: phone.display(mode: 2))
                 try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
@@ -491,7 +491,7 @@ final class TailingConnection: @unchecked Sendable {
                 let reported = InstrumentFrameSize(width: Int(request.payload.uint16LE(0)),
                                                    height: Int(request.payload.uint16LE(2)))
                 guard let size = profile.outputSize(for: reported) else {
-                    throw TailingError.protocolFailure("仪表媒体尺寸 \(reported) 与熊猫 MINI 配置不符")
+                    throw TailingError.protocolFailure("车机媒体尺寸 \(reported) 与熊猫 MINI 配置不符")
                 }
                 let deadline = Date().addingTimeInterval(5)
                 condition.lock()
@@ -507,16 +507,16 @@ final class TailingConnection: @unchecked Sendable {
                 condition.lock()
                 if mediaStarted, mediaSize != size {
                     condition.unlock()
-                    throw TailingError.protocolFailure("仪表已改为 \(size)，请重新连接以切换编码尺寸")
+                    throw TailingError.protocolFailure("车机已改为 \(size)，请重新连接以切换编码尺寸")
                 }
                 mediaSize = size
                 condition.unlock()
                 payload = TailingProtocol.mediaConfiguration(size: size)
                 response = 0x11
-                log("媒体身份回显校验通过，仪表报告 \(reported)，回应 H.264 / \(size)")
+                log("媒体身份回显校验通过，车机报告 \(reported)，回应 H.264 / \(size)")
             case 0x70:
                 condition.lock(); let ready = mediaSize != nil; condition.unlock()
-                guard ready else { throw TailingError.protocolFailure(CWL("仪表在配置完成前请求媒体启动")) }
+                guard ready else { throw TailingError.protocolFailure(CWL("车机在配置完成前请求媒体启动")) }
                 try socket.write(TailingProtocol.auxiliary(0x71, token: request.token))
                 condition.lock(); mediaStarted = true; condition.broadcast(); condition.unlock()
                 continue
