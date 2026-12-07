@@ -1,4 +1,4 @@
-# 熊猫 MINI CarPlay 投屏内置构建（停止时包含音频通道收交步骤，共 37 步）
+# 熊猫 MINI CarPlay 投屏内置构建（停止时包含音频通道收交步骤，共 38 步）
 name: build-unsigned-ipa
 
 # 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
@@ -145,6 +145,11 @@ jobs:
       # 放在所有 apply_* 之后、生成工程之前，脚本自带锚点校验与残留检查，命中异常就直接失败。
       - name: Slim panda build (drop legacy ZEEHO 6.2in output)
         run: python3 pack/tools/apply_panda_slim_legacy62.py src
+
+      # 专用化总刀：删 CarLife / CarLink 中继 / 赞赏名录 / BMS 电池卡片（13 个文件），
+      # 首屏按概念稿重排，生成工程时注入 -Osize 与死代码剥离。补丁带 1 行上下文，顺序不能颠倒。
+      - name: Diet panda build (drop CarLife, CarLink, supporter, BMS; -Osize)
+        run: python3 pack/tools/apply_panda_diet.py src
 
       - name: Stage CarPlay identity
         run: python3 pack/tools/stage_identity.py src
