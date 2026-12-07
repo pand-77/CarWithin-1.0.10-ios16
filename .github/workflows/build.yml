@@ -22,6 +22,8 @@ jobs:
   build:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -70,3 +72,25 @@ jobs:
         with:
           name: build-log
           path: src/build.log
+
+      # 失败时把编译错误摘出来推到 ci-log 分支，这样不依赖 GitHub 网页也能看日志
+      - name: Publish failure digest
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p /tmp/ci && cd /tmp/ci
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "run: $GITHUB_RUN_ID"
+            echo "time: $(date -u +%FT%TZ)"
+            echo "== error lines =="
+            grep -nE "error:|fatal error:|BUILD FAILED|The following build commands failed|Command .* failed" ../work/*/*/src/build.log 2>/dev/null | head -100
+            grep -nE "error:|fatal error:|BUILD FAILED" "$GITHUB_WORKSPACE/src/build.log" 2>/dev/null | head -100
+            echo "== tail 80 =="
+            tail -n 80 "$GITHUB_WORKSPACE/src/build.log" 2>/dev/null
+          } > last-failure.txt
+          git init -q -b ci-log .
+          git add last-failure.txt
+          git -c user.name=ci -c user.email=ci@local commit -qm "failure $GITHUB_RUN_ID"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-log 2>&1 | tail -3
