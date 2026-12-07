@@ -68,6 +68,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 关掉后回到自动查找，本机 Wi-Fi 下自测时用。
     private let pandaFixedIPSwitch = UISwitch()
     private let pandaBitrateControl = ChoiceMenu(items: PandaBitrate.allCases.map(\.title))
+    /// Baseline 兼容优先，Main 用 CABAC，同码率下文字边缘更干净；老解码器只认 Baseline 时切回来即可。
+    private let pandaProfileControl = ChoiceMenu(items: PandaEncodeProfile.allCases.map(\.shortTitle))
     private var audioRouteDescription: String {
         AVAudioSession.sharedInstance().currentRoute.outputs.map { port -> String in
             switch port.portType {
@@ -85,6 +87,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var selectedPandaBitrate: PandaBitrate {
         let options = PandaBitrate.allCases
         let index = max(0, min(pandaBitrateControl.selectedSegmentIndex, options.count - 1))
+        return options[index]
+    }
+    private var selectedPandaProfile: PandaEncodeProfile {
+        let options = PandaEncodeProfile.allCases
+        let index = max(0, min(pandaProfileControl.selectedSegmentIndex, options.count - 1))
         return options[index]
     }
     private var usesAutomaticPandaAddress: Bool { !pandaFixedIPSwitch.isOn }
@@ -1062,7 +1069,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.pandaProfile = .pandaMini
         config.pandaFrameRate = selectedPandaFrameRate
         config.outputBitrate = selectedPandaBitrate
-        config.pandaEncodeProfile = .baseline
+        config.pandaEncodeProfile = selectedPandaProfile
         config.pandaAutomaticAddress = usesAutomaticPandaAddress
         let typedPandaAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         // 固定 IP：空着就用熊猫车机的网关地址；关掉开关则留空，回到自动查找。
@@ -1787,6 +1794,9 @@ extension ReceiverViewController {
         let savedPandaBitrate = PandaBitrate(rawValue: defaults.integer(forKey: "pandaBitrate")) ?? .auto
         pandaBitrateControl.selectedSegmentIndex = PandaBitrate.allCases.firstIndex(of: savedPandaBitrate) ?? 0
         pandaBitrateControl.addTarget(self, action: #selector(pandaQualityChanged), for: .valueChanged)
+        let savedPandaProfile = PandaEncodeProfile(rawValue: defaults.integer(forKey: "pandaEncodeProfile")) ?? .baseline
+        pandaProfileControl.selectedSegmentIndex = PandaEncodeProfile.allCases.firstIndex(of: savedPandaProfile) ?? 0
+        pandaProfileControl.addTarget(self, action: #selector(pandaProfileChanged), for: .valueChanged)
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
         [nameField, ssidField, passwordField, channelField, pandaAddressField].forEach {
@@ -1812,6 +1822,12 @@ extension ReceiverViewController {
     @objc private func pandaQualityChanged() {
         guard !running else { return }
         UserDefaults.standard.set(selectedPandaBitrate.rawValue, forKey: "pandaBitrate")
+        refreshVideoOutputSummary()
+        reloadVisibleSettings()
+    }
+    @objc private func pandaProfileChanged() {
+        guard !running else { return }
+        UserDefaults.standard.set(selectedPandaProfile.rawValue, forKey: "pandaEncodeProfile")
         refreshVideoOutputSummary()
         reloadVisibleSettings()
     }
@@ -1942,9 +1958,10 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面")) { [unowned self] in
             [
-                SettingsSection(headUnitOutput.selectedTitle, [
+                SettingsSection(headUnitOutput.selectedTitle, footer: CWL("自动码率随帧率算：30 FPS 约 4.5 Mbit/s，文字偏紧时可手动选 6 或 8。Main 用 CABAC，同码率比 Baseline 更锐；车机画面若黑屏或花屏，切回 Baseline。运行中改档位要停止后重新开始才生效。"), [
                     .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedPandaFrameRate.rawValue) FPS"),
-                    .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl)
+                    .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl),
+                    .control(CWL("编码档位"), icon: ("square.stack.3d.up.fill", .systemBlue), pandaProfileControl)
                 ]),
                 SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
             ]
