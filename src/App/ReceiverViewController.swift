@@ -564,7 +564,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(bottomBar, at: 5)
 
         configureConnectionCard(zeehoCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
-            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去极核 APP 打开车机投屏导航。车机出画后立刻切回或划掉极核 APP。"), status: zeehoCardStatus)
+            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机 APP 打开车机投屏导航。车机出画后立刻切回或划掉车机 APP。"), status: zeehoCardStatus)
         let zeehoSettings = UIButton(type: .system)
         zeehoSettings.configuration = .tinted()
         zeehoSettings.configuration?.title = CWL("连接设置")
@@ -1435,7 +1435,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self, self.running, self.skippedLocalVideo else { return }
                 self.videoSurface.suspendForExternalOutput()
             }
-            log("极核车机继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
+            log("车机继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
             return
         }
         pictureInPicture.awaitAutomaticStart()

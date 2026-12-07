@@ -1,6 +1,6 @@
 import Foundation
 
-/// 极核（ZEEHO）车机把件按键与触摸事件。
+/// 车机（ZEEHO 协议）把件按键与触摸事件。
 ///
 /// 车机固件（`cf_easyconnect`）把车把按键的 `mii::Input::KeyCode` 映射成 `ECBtnCode`，
 /// 再把 `KeyPressType` 转成 `ECBtnEventType`，通过 PXC 控制通道 `0x10350` 发给手机；
@@ -8,14 +8,14 @@ import Foundation
 /// 转成 CarPlay HID。
 ///
 /// 按键码表与按键类型的对应关系，来自抖音博主「专业拧瓶盖员」
-/// （https://v.douyin.com/Jbd2pAEapwI/）公开的极核车机固件反汇编整理；
+/// （https://v.douyin.com/Jbd2pAEapwI/）公开的车机固件反汇编整理；
 /// 感谢原作者分享，否则没有这份码表就只能靠逐个试码。
 enum ZeehoInputEvent {
     case button(code: Int, type: Int)
     case touch(x: Int, y: Int, slot: Int, down: Bool)
 }
 
-/// `ECBtnCode`：极核/易联（EasyConnect）的按键码。
+/// `ECBtnCode`：易联（EasyConnect）的按键码。
 ///
 /// 数值取自车机固件 `cf_easyconnect` 偏移 `0x2dd8c`（原始写入）/`0x2dee8`（编译器折叠）
 /// 的 5 个 LE uint32_t 映射表：`KEY_UP/DOWN/LEFT/RIGHT/ENTER → 0x1105/0x1106/0x1103/0x1104/0x1107`；
@@ -140,7 +140,7 @@ enum ZeehoInputParsing {
     }
 }
 
-/// 极核按键 → CarPlay HID。设计取舍：
+/// 车机按键 → CarPlay HID。设计取舍：
 /// - `BACK`（0x2012）在 AE6 Pro 上是整车**倒车挡**，短按被 `cf_dash` 抢走、长按也不应
 ///   被 CarPlay 占用，因此完全不映射。
 /// - `LEFT/RIGHT` 在 CarPlay 旋钮 HID 里没有对应方向，暂按「返回 / 选择」处理，

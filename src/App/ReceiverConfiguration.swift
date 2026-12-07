@@ -101,7 +101,7 @@ struct ReceiverConfiguration {
             guard inet_pton(AF_INET, zeehoAddress, &target) == 1, zeehoAddress != address,
                   !zeehoAddress.hasPrefix("127."), !zeehoAddress.hasPrefix("0."),
                   !zeehoAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
-                throw ConfigurationError(CWL("请输入有效的极核车机 IPv4 地址，与本机 IP 不同。"))
+                throw ConfigurationError(CWL("请输入有效的车机 IPv4 地址，与本机 IP 不同。"))
             }
         }
         guard requiresWiFiCredentials else { return }

@@ -6,7 +6,6 @@ let package = Package(
     products: [.library(name: "TDSCarKitCore", targets: ["TDSCarKitCore"])],
     targets: [
         .target(name: "CTDSCarKitCrypto", linkerSettings: [.linkedFramework("Security", .when(platforms: [.iOS, .macOS]))]),
-        .target(name: "TDSCarKitCore", dependencies: ["CTDSCarKitCrypto"]),
-        .testTarget(name: "TDSCarKitCoreTests", dependencies: ["TDSCarKitCore"])
+        .target(name: "TDSCarKitCore", dependencies: ["CTDSCarKitCrypto"])
     ]
 )

@@ -98,7 +98,7 @@ final class NativeReceiver {
                     onInput: configuration.zeehoHandlebarInput ? { [weak self, token = self.generation] event in
                         self?.handleZeehoInput(event, generation: token)
                     } : nil,
-                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
+                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("车机解码恢复")) })
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
             catch { self.fail(CWL("AirPlay 身份创建失败：{1}", [String(describing: error.localizedDescription)])); return }
@@ -239,7 +239,7 @@ final class NativeReceiver {
                 control = .siri
             default: return
             }
-            self.log("极核车机按键 → " + control.title)
+            self.log("车机按键 → " + control.title)
             self.pressOnQueue(control)
         }
     }

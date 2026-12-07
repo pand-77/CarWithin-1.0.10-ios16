@@ -120,7 +120,7 @@ final class ZeehoOutput {
         }
 
         func start() {
-            report(CWL("正在连接极核车机…"))
+            report(CWL("正在连接车机…"))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
                 while active {
@@ -136,7 +136,7 @@ final class ZeehoOutput {
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
                         if targetIP.isEmpty { directFailures += 1 }
-                        onLog(CWL("极核链路中断：{1}，第 {2} 次重连", [String(describing: error.localizedDescription), String(describing: attempt)]))
+                        onLog(CWL("车机链路中断：{1}，第 {2} 次重连", [String(describing: error.localizedDescription), String(describing: attempt)]))
                         if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()
@@ -157,7 +157,7 @@ final class ZeehoOutput {
             if target.isEmpty, directFailures < 6,
                let cached = UserDefaults.standard.string(forKey: "zeehoLastGoodIP"), !cached.isEmpty {
                 target = cached
-                onLog(CWL("极核重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
+                onLog(CWL("车机重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
             }
             return TailingConnection(localIP: localIP, targetIP: target, profile: profile, phone: phone,
                 onInput: onInput, log: onLog)
@@ -171,7 +171,7 @@ final class ZeehoOutput {
             directFailures = 0
             report("车机已连接 · \(size)，等待 CarPlay 画面…")
             if active {
-                onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")
+                onLog("车机使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")
                 var first = true
                 var nextFrame = ProcessInfo.processInfo.systemUptime
                 while active {
@@ -298,7 +298,7 @@ final class ZeehoOutput {
                         loggedSource = true
                         let source = InstrumentFrameSize(width: CVPixelBufferGetWidth(image),
                                                          height: CVPixelBufferGetHeight(image))
-                        onLog("极核源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
+                        onLog("车机源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
                     }
                     if encoder == nil {
                         guard now - lastCodecFailure >= 0.5 else { return nil }
@@ -344,14 +344,14 @@ final class ZeehoOutput {
             if !sentPicture {
                 sentPicture = true
                 let actual = String(format: "%.1f", Double(bitrate) / 1_000_000)
-                onLog("极核首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
+                onLog("车机首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
             }
             if let started = lastReply {
                 counter &+= 1
                 let duration = now - started
                 if duration >= 5 {
                     let rate = Double(counter) / duration
-                    onLog(String(format: "极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
+                    onLog(String(format: "车机实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
                                  rate, frameRate.rawValue, duration, counter))
                     counter = 0
                     lastReply = now
@@ -364,7 +364,7 @@ final class ZeehoOutput {
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
             let now = ProcessInfo.processInfo.systemUptime
-            if now - lastCodecFailure > 4 { onLog(CWL("极核{1}恢复：{2}", [String(describing: stage), String(describing: error.localizedDescription)])) }
+            if now - lastCodecFailure > 4 { onLog(CWL("车机{1}恢复：{2}", [String(describing: stage), String(describing: error.localizedDescription)])) }
             lastCodecFailure = now
         }
 
@@ -378,7 +378,7 @@ final class ZeehoOutput {
         }
 
         private func fail(_ error: Error) {
-            let message = CWL("极核输出失败：{1}", [String(describing: error.localizedDescription)])
+            let message = CWL("车机输出失败：{1}", [String(describing: error.localizedDescription)])
             onLog(message)
             report(message)
             close()

@@ -67,13 +67,13 @@ final class TailingConnection: @unchecked Sendable {
         condition.lock(); identity = loaded; condition.unlock()
         var discoveredSocket: TailingSocket?
         if targetIP.isEmpty {
-            log("极核正在自动查找车机 IP，本机 Wi-Fi 地址 \(localIP)")
+            log("车机正在自动查找车机 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
             targetIP = discovered.address
             UserDefaults.standard.set(targetIP, forKey: "zeehoLastGoodIP")
             discoveredSocket = discovered.socket
-            log("极核发现车机候选地址 \(targetIP)，正在验证 PXC 投屏请求")
+            log("车机发现车机候选地址 \(targetIP)，正在验证 PXC 投屏请求")
         }
         try checkHealth()
         // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
@@ -86,7 +86,7 @@ final class TailingConnection: @unchecked Sendable {
         for (port, server) in listeners {
             DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
         }
-        log("极核 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
+        log("车机 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
         // 旁听 10920/10921：只确认车机会不会走另一家的端口布局，不参与协商。
         for extra in [UInt16(10810), UInt16(10811), UInt16(10920), UInt16(10921)]
         where extra != ports.control && extra != ports.auxiliary && extra != ports.video {
@@ -140,8 +140,8 @@ final class TailingConnection: @unchecked Sendable {
         try checkLocked()
         guard let mediaSize else { throw TailingError.protocolFailure("车机启动了视频但未协商画面尺寸") }
         UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
-        log("极核车机连接地址 \(targetIP)，PXC 握手及媒体协商通过")
-        log("极核 媒体协商完成，等待车机逐帧请求")
+        log("车机连接地址 \(targetIP)，PXC 握手及媒体协商通过")
+        log("车机媒体协商完成，等待车机逐帧请求")
         return mediaSize
     }
 
@@ -215,9 +215,9 @@ final class TailingConnection: @unchecked Sendable {
         if let reverse {
             do {
                 try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.25)
-                log(CWL("极核已发送停止投屏通知"))
+                log(CWL("车机已发送停止投屏通知"))
             } catch {
-                log(CWL("极核停止通知发送失败：{1}", [String(describing: error.localizedDescription)]))
+                log(CWL("车机停止通知发送失败：{1}", [String(describing: error.localizedDescription)]))
             }
         }
         sockets.forEach { $0.close() }
@@ -264,7 +264,7 @@ final class TailingConnection: @unchecked Sendable {
         do {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
-                log(CWL("极核 TCP{1} 已回连", [String(describing: port)]))
+                log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
                     condition.lock()
                     if video == nil && !closed { video = socket; condition.broadcast() }
@@ -309,20 +309,20 @@ final class TailingConnection: @unchecked Sendable {
             case 0x10000, 0x20000, 0x10740, 0x10040, 0x70000000:
                 break
             case 0x10690, 0x10780:
-                // 极核上报 FTP 速率和运行日志，投屏会话只确认收到。
+                // 车机上报 FTP 速率和运行日志，投屏会话只确认收到。
                 break
             case 0x103e0:
                 // 0x103e1 是收件确认。序列号校验结果使用独立命令。
-                log(CWL("极核收到序列号校验请求，等待车机继续媒体协商"))
+                log(CWL("车机收到序列号校验请求，等待车机继续媒体协商"))
             case 0x10350 where onInput != nil:
-                // 极核把件按键：{"code":ECBtnCode,"type":ECBtnEventType}；不确认时车机会重发。
+                // 车机把件按键：{"code":ECBtnCode,"type":ECBtnEventType}；不确认时车机会重发。
                 if let button = ZeehoInputParsing.parseButton(request.payload) {
-                    log(String(format: CWL("极核按键 %@（0x%04X），事件 %@"),
+                    log(String(format: CWL("车机按键 %@（0x%04X），事件 %@"),
                                ZeehoButtonCode.name(button.code), button.code,
                                ZeehoKeyEventType.name(button.type)))
                     onInput?(.button(code: button.code, type: button.type))
                 } else {
-                    logInput("极核按键 0x10350", request.payload)
+                    logInput("车机按键 0x10350", request.payload)
                 }
                 // 空载荷，稍后统一回 0x10351。
             case 0x10010:
@@ -381,7 +381,7 @@ final class TailingConnection: @unchecked Sendable {
             default:
                 if let acknowledgement = try TailingProtocol.zeehoExtensionReply(to: request, profile: profile) {
                     try socket.write(acknowledgement)
-                    log(String(format: "极核扩展通知 0x%08x（%d 字节），已回复 0x%08x 接收确认",
+                    log(String(format: "车机扩展通知 0x%08x（%d 字节），已回复 0x%08x 接收确认",
                                request.command, request.payload.count, request.command + 1))
                     continue
                 }
@@ -439,7 +439,7 @@ final class TailingConnection: @unchecked Sendable {
         guard reverseControl == nil else { return }
         try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
         reverseControl = socket
-        log(CWL("极核已发送开始投屏通知"))
+        log(CWL("车机已发送开始投屏通知"))
         condition.broadcast()
     }
 
