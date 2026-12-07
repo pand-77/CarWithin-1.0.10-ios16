@@ -355,7 +355,7 @@ private final class NativeMicrophone {
             }
         }
         #else
-        onLog?(CWL("麦克风采集需要使用 iPhone/iPad 目标"))
+        onLog?(CWL("麦克风采集需要使用 iPhone 目标"))
         #endif
     }
     private func beginCapture() {

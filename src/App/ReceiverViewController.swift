@@ -632,7 +632,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.videoActions.isHidden = false; self.controlBar.isHidden = false
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
-                    if UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
                     self.updatePictureInPicturePolicy()
                 }
                 self.pictureInPicture.sourceMayBeReady()
@@ -707,7 +706,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         #elseif targetEnvironment(simulator)
         log(CWL("模拟器无法验证蓝牙和 CoreAccessories 真机能力"))
         #else
-        log(CWL("正在 iPhone/iPad 真机上运行"))
+        log(CWL("正在 iPhone 真机上运行"))
         #endif
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -923,10 +922,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func driveChanged() {
         UserDefaults.standard.set(driveControl.selectedSegmentIndex == 1, forKey: "rightHandDrive")
     }
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        guard fullscreenContainer != nil, UIDevice.current.userInterfaceIdiom == .pad else { return .all }
-        return .landscape
-    }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
     @objc private func showFullscreen() {
         guard displayedVideo, fullscreenContainer == nil else { return }
         view.endEditing(true)
@@ -944,12 +940,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !sessionHasVehicleButton { addFullscreenExitButton(to: container) }
         navigationController?.setNavigationBarHidden(true, animated: false)
         setNeedsStatusBarAppearanceUpdate(); setNeedsUpdateOfHomeIndicatorAutoHidden()
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            setNeedsUpdateOfSupportedInterfaceOrientations()
-            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: supportedInterfaceOrientations)) { [weak self] _ in
-                self?.log(CWL("请把 iPad 旋转到所选方向以获得全屏画面"))
-            }
-        }
     }
 
     private func addFullscreenExitButton(to container: UIView) {
