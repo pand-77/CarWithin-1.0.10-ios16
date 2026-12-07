@@ -4,7 +4,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 
-/// Shared canvas for ZEEHO / Kove H.264 outputs. Used only on the output queue.
+/// Shared canvas for the instrument H.264 outputs. Used only on the output queue.
 final class InstrumentVideoCanvas {
     private var bmsImage: CGImage?
     private var bmsOverlay: CIImage?
