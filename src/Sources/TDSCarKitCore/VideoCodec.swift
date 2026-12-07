@@ -65,26 +65,6 @@ public struct VideoParameterSets: Equatable, Sendable {
         return false
     }
 
-    /// RFC 6381 codec string for MSE / WebCodecs.
-    public func codecString() throws -> String {
-        guard let sps else { throw ProtocolError.malformed(CWL("缺少 SPS")) }
-        switch codec {
-        case .h264:
-            guard sps.count >= 4 else { throw ProtocolError.malformed(CWL("H.264 SPS 过短")) }
-            return String(format: "avc1.%02X%02X%02X", sps.byte(1), sps.byte(2), sps.byte(3))
-        case .h265:
-            let p = try HEVCProfile(sps: sps)
-            let space = ["", "A", "B", "C"][Int(p.profileSpace)]
-            var reversed: UInt32 = 0
-            for bit in 0..<32 where p.compatibility & (1 << UInt32(bit)) != 0 { reversed |= 1 << UInt32(31 - bit) }
-            var constraints = Array(p.constraints)
-            while let last = constraints.last, last == 0 { constraints.removeLast() }
-            var value = "hvc1.\(space)\(p.profileIDC).\(String(reversed, radix: 16, uppercase: true)).\(p.tier ? "H" : "L")\(p.level)"
-            for byte in constraints { value += String(format: ".%02X", byte) }
-            return value
-        }
-    }
-
     /// Short human-readable description for logs (H.265: picture size, chroma format, bit depth).
     public var summary: String {
         guard codec == .h265, let sps, let p = try? HEVCProfile(sps: sps) else { return codec.displayName }

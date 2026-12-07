@@ -1,6 +1,5 @@
 import Foundation
 import Darwin
-import Security
 
 struct ReceiverConfiguration {
     var name = "CarWithin"

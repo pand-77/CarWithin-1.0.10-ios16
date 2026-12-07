@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import Darwin
 
 /// Observes the phone's CarPlay control service. Discovery is diagnostic until a
 /// service can be matched to the intended phone; never triggers unrelated peers.

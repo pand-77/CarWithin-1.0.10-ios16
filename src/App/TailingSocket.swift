@@ -36,14 +36,6 @@ final class TailingSocket: @unchecked Sendable {
         } catch { result.close(); throw error }
     }
 
-    static func listening(localIP: String, port: UInt16) throws -> TailingSocket {
-        let socket = try create()
-        do {
-            try socket.listen(localIP: localIP, port: port)
-            return socket
-        } catch { socket.close(); throw error }
-    }
-
     func listen(localIP: String, port: UInt16) throws {
         let fd = try duplicate()
         defer { release(fd) }

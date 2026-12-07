@@ -2,9 +2,7 @@
 import ActivityKit
 #endif
 import UIKit
-import MediaPlayer
 import SwiftUI
-import Combine
 import AVKit
 import Network
 import NetworkExtension
@@ -12,7 +10,6 @@ import CoreLocation
 import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
-import Security
 
 final class ReceiverViewController: UIViewController, CLLocationManagerDelegate {
     private let receiver = NativeReceiver()
@@ -1982,8 +1979,6 @@ extension ReceiverViewController {
         rows.append(.note(zeehoStatus))
         return [SettingsSection("熊猫 MINI 车机（1024×496）", footer: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机上打开投屏导航。声音由 iPhone 或蓝牙输出。"), rows)]
     }
-
-
 
     fileprivate func logPage() -> SettingsPageController {
         let controller = page(CWL("日志")) { [unowned self] in

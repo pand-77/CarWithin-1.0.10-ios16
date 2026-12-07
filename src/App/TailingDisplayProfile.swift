@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 
 enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     case fps25 = 25
@@ -43,13 +42,6 @@ struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
     let height: Int
 
     var description: String { "\(width)×\(height)" }
-
-    func fittedRect(for source: CGSize) -> CGRect {
-        let canvasWidth = CGFloat(width), canvasHeight = CGFloat(height)
-        let scale = min(canvasWidth / source.width, canvasHeight / source.height)
-        let w = source.width * scale, h = source.height * scale
-        return CGRect(x: (canvasWidth - w) / 2, y: (canvasHeight - h) / 2, width: w, height: h)
-    }
 }
 
 enum TailingDisplayProfile: Equatable, Sendable {

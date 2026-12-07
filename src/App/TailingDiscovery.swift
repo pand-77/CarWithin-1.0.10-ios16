@@ -76,18 +76,6 @@ enum TailingDiscovery {
         return nil
     }
 
-    static func isOnSameSubnet(localIP: String, peerIP: String) -> Bool {
-        guard let maskText = netmask(localIP: localIP), let mask = number(maskText), mask > 0,
-              let local = number(localIP), let peer = number(peerIP) else { return false }
-        return local & mask == peer & mask
-    }
-
-    static func autoStartCandidates(localIP: String) -> [String] {
-        guard let mask = netmask(localIP: localIP) else { return [] }
-        return Array(candidates(localIP: localIP, netmask: mask,
-                                previousIP: UserDefaults.standard.string(forKey: savedAddressKey)).prefix(2))
-    }
-
     static func connect(localIP: String, port: UInt16,
                         track: @escaping (TailingSocket) throws -> TailingSocket,
                         check: @escaping () throws -> Void) throws -> (address: String, socket: TailingSocket) {

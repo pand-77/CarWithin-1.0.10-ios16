@@ -273,18 +273,6 @@ final class SettingsPageController: UITableViewController {
             }
         }
     }
-    func refreshDetails() {
-        for indexPath in tableView.indexPathsForVisibleRows ?? [] {
-            let row = sections[indexPath.section].rows[indexPath.row]
-            guard let detail = row.subtitle ?? row.detail,
-                  let cell = tableView.cellForRow(at: indexPath),
-                  var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
-            let updated = detail()
-            guard content.secondaryText != updated else { continue }
-            content.secondaryText = updated
-            cell.contentConfiguration = content
-        }
-    }
     @objc private func statusChanged(_ note: Notification) {
         guard let label = note.object as? UIView, label.isDescendant(of: tableView) else { return }
         guard !containsEditingField(tableView) else { layoutPending = true; return }

@@ -2,7 +2,6 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
-import ImageIO
 
 /// Shared canvas for the instrument H.264 outputs. Used only on the output queue.
 final class InstrumentVideoCanvas {
@@ -10,14 +9,10 @@ final class InstrumentVideoCanvas {
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
     private var bufferPool: CVPixelBufferPool?
     private var bufferPoolSize = (0, 0)
-    private var cachedJPEG: Data?
-    private var cachedBounds: CGRect?
 
     func reset() {
         bufferPool = nil
         bufferPoolSize = (0, 0)
-        cachedJPEG = nil
-        cachedBounds = nil
         compositor?.clearCaches()
         compositor = nil
     }
@@ -27,19 +22,6 @@ final class InstrumentVideoCanvas {
         let created = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
         compositor = created
         return created
-    }
-
-    func jpeg(_ image: CVPixelBuffer, in bounds: CGRect, refresh: Bool) -> Data? {
-        if refresh || cachedJPEG == nil || cachedBounds != bounds {
-            let context = ensureCompositor()
-            cachedJPEG = autoreleasepool {
-                context.jpegRepresentation(of: fittedCanvas(image, in: bounds),
-                    colorSpace: colorSpace,
-                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.8])
-            }
-            cachedBounds = bounds
-        }
-        return cachedJPEG
     }
 
     private enum CanvasError: LocalizedError {
