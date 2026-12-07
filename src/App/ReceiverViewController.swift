@@ -618,6 +618,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 || (UIApplication.shared.applicationState == .background && !self.pictureInPicture.canKeepSessionInBackground) {
                 self.skippedLocalVideo = true; return
             }
+            // 视图还没完成布局时 bounds 为空，enqueue 会把帧直接丢掉；此时不能标记“已在显示”。
+            guard !self.videoSurface.bounds.isEmpty else { return }
             do {
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)
                 if !self.displayedVideo {
@@ -772,10 +774,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         (settingsNavigation?.topViewController as? SettingsPageController)?.reload()
     }
     private func updateVideoAspect() {
-        guard videoHeight != nil else { return }
+        // 首次进入时还没有约束，必须就地创建，否则容器高度为 0、首屏看不到画面。
+        videoHeight?.isActive = false
         let plan = running ? (liveDisplay ?? planDisplay()) : planDisplay()
         let width = plan.width, height = plan.height
-        videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                            multiplier: CGFloat(height) / CGFloat(width))
         // 低优先级会被 stack 压成 0 高，首屏就看不到画面了
@@ -934,7 +936,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             videoSurface.trailingAnchor.constraint(equalTo: container.trailingAnchor), videoSurface.topAnchor.constraint(equalTo: container.topAnchor),
             videoSurface.bottomAnchor.constraint(equalTo: container.bottomAnchor)]
         NSLayoutConstraint.activate(fullscreenConstraints)
-        if !sessionHasVehicleButton { addFullscreenExitButton(to: container) }
+        addFullscreenExitButton(to: container)
         navigationController?.setNavigationBarHidden(true, animated: false)
         setNeedsStatusBarAppearanceUpdate(); setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
