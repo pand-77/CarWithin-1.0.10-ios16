@@ -974,10 +974,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statsCardView?.isHidden = live
         modeWrapView?.isHidden = live
         bottomBarView?.isHidden = live
-        if !live {
-            videoActions.isHidden = true
-            controlBar.isHidden = true
-        }
+        // 全屏/画中画与控制条跟着会话显示，不再等首帧（黑屏时也要能点全屏）。
+        videoActions.isHidden = !live
+        controlBar.isHidden = !live
         var config: UIButton.Configuration = live ? .bordered() : .filled()
         if live {
             config.background.backgroundColor = .systemBackground
