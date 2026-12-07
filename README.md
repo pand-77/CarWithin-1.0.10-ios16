@@ -8,7 +8,9 @@ guard state.cipher != nil, state.authenticated, let secret = state.verify?.media
 
 `state.authenticated` 只有收到 `POST /auth-setup` 才会置位，而 iOS 16 在已配对会话恢复时不再发这个请求，于是 SETUP 被直接判为「未验证」并抛错。
 
-本仓库不改上游，只在构建时打一个最小补丁：去掉对 `auth-setup` 的强制等待，保留 `cipher != nil`（Pair-Verify 完成、控制通道已加密）与 `mediaSecret`（媒体密钥已就绪）两个必要条件。
+修复方式是不再等 `auth-setup`，保留 `cipher != nil`（Pair-Verify 完成、控制通道已加密）与 `mediaSecret`（媒体密钥已就绪）两个必要条件。
+
+**本仓库现在直接放完整源码（`src/`）**，不再在 CI 里 checkout 上游 + 跑 29 步锚点补丁。锚点补丁的痛点很明显：上游或前一步改动一个字就整条链断，本地改过的树也无法从脚本复原。`src/` 是基于 CarWithin 1.0.10、叠加 iOS 16 修复与熊猫 MINI 定制（1024×496 画布、A2DP 音频、反控、保活重连、九号输出整体移除）后的最终工程，构建时只做两件事：放身份文件、生成 Xcode 工程。
 
 ## 怎么用
 
@@ -27,8 +29,9 @@ TrollStore / ldid 自签最省事；企业签会整份替换 entitlements。
 
 ## 目录
 
-- `.github/workflows/build.yml` — 拉上游 v1.0.10 → 打补丁 → 放身份文件 → xcodebuild → 出包
-- `tools/apply_ios16_fix.py` — 锚点替换补丁，锚点不匹配会直接失败，不会“改错一行还继续”
+- `src/` — 完整工程源码（App / Sources / Tests / Tools / TDSCarKit.xcodeproj）
+- `src/Tools/generate_project.py` — 从 `App/*.swift` 重新生成 `TDSCarKit.xcodeproj`，构建前必跑
+- `.github/workflows/build.yml` — 放身份文件 → 生成工程 → xcodebuild → 出包
 - `tools/stage_identity.py` — 从 `identity/*.b64` 还原 `certificate.p7b`、`leaf.cer`、`private.x963`
 - `identity/*.b64` — 从 1.0.10 安装包提取的 CarPlay 身份文件（base64）
 

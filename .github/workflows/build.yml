@@ -1,4 +1,4 @@
-# 熊猫 MINI CarPlay 投屏内置构建（停止时包含音频通道收交步骤，共 38 步）
+# 熊猫 MINI CarPlay 投屏构建：源码直接入库，不再拉上游打补丁
 name: build-unsigned-ipa
 
 # 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
@@ -17,142 +17,17 @@ on:
           - macos-15-intel
           - macos-13
         default: macos-15-intel
-      pairverify_tolerance:
-        description: "同时启用 Pair-Verify 容错（旧配对记录失效时让 iOS 重新配对）"
-        type: boolean
-        default: false
 
 jobs:
   build:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
-      - name: Checkout patch repo
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          path: pack
-
-      - name: Checkout upstream v1.0.10
-        uses: actions/checkout@v4
-        with:
-          repository: xmz28/CarWithin
-          ref: v1.0.10
-          path: src
-
-      - name: Apply iOS 16 SETUP patch
-        run: python3 pack/tools/apply_ios16_fix.py src
-
-      - name: Apply iOS 16 audio-declaration patch
-        run: python3 pack/tools/apply_ios16_audio_formats.py src
-
-      - name: Apply timing probe
-        run: python3 pack/tools/apply_timing_probe.py src
-
-      - name: Apply iOS 16 night-mode deferral
-        run: python3 pack/tools/apply_nightmode_defer.py src
-
-      - name: Apply Panda MINI probe lane
-        run: python3 pack/tools/apply_panda_probe.py src
-
-      - name: Fix probe startup and frame-size cap
-        run: python3 pack/tools/apply_probe_startup_fix.py src
-
-      - name: Apply Panda probe 10930 wake
-        run: python3 pack/tools/apply_probe_wake_10930.py src
-
-      - name: Apply AE5i 0x00010470 ack and 10920/10921 observer
-        run: python3 pack/tools/apply_zeeho470_ack.py src
-
-      - name: Apply AE5i session tracing
-        run: python3 pack/tools/apply_zeeho_trace.py src
-
-      - name: Apply AE5i follow-up (0x10611 ack / 0x20320 push / frame trace)
-        run: python3 pack/tools/apply_zeeho_followup.py src
-
-      - name: Apply ZEEHO touch forwarding (0x20 -> CarPlay HID)
-        run: python3 pack/tools/apply_zeeho_touch.py src
-
-      - name: Apply PANDA MINI canvas (1024x496 full-bleed, 30 FPS)
-        run: python3 pack/tools/apply_panda_mini_canvas.py src
-
-      - name: Apply Panda MINI audio (Bluetooth A2DP, no speaker steal)
-        run: python3 pack/tools/apply_panda_audio_bt.py src
-
-      - name: Apply PANDA MINI video-only (CarPlay sound stays on the iPhone)
-        run: python3 pack/tools/apply_panda_video_only.py src
-
-      - name: Apply Panda MINI keep-alive reconnect (survive HU leaving the page)
-        run: python3 pack/tools/apply_panda_mini_reconnect.py src
-
-      - name: Apply Zeeho cached-IP fast reconnect (skip /24 scan)
-        run: python3 pack/tools/apply_zeeho_cached_ip.py src
-
-      - name: Apply Panda MINI fixed car IP (skip /24 scan when the HU is known)
-        run: python3 pack/tools/apply_panda_fixed_ip.py src
-
-      - name: Apply Panda MINI audio-local (CarPlay sound decoded and played on the iPhone)
-        run: python3 pack/tools/apply_panda_audio_local.py src
-
-      # 方案 A：CarPlay 音频交给车机（CarAudio / 蓝牙 A2DP），手机自己的音乐才能继续走蓝牙。
-      # 紧跟 audio-local 之后，把那里的"不申请 A2DP + 强制扬声器"改回来。
-      - name: Apply Panda MINI audio route A (send CarPlay audio to the head unit)
-        run: python3 pack/tools/apply_panda_audio_route_a2dp.py src
-
-      # 回连加速：保活首帧 2 秒 → 0.15 秒（车机收到保活才回连 10711/10710）；
-      # 半连接看门狗：10710 6 秒不来就主动重连，不再干等车机 13~18 秒关会话；
-      # 重连退避 0.5 → 1.2 秒起步，给车机释放旧会话。
-      - name: Apply Panda MINI fast reconnect (early keep-alive + half-connection watchdog)
-        run: python3 pack/tools/apply_panda_fast_reconnect.py src
-
-      - name: Apply Panda MINI touch input (AE5i input + tri-state)
-        run: python3 pack/tools/apply_panda_input.py src
-
-      - name: Apply PANDA MINI branding (name / menu / settings)
-        run: python3 pack/tools/apply_panda_brand.py src
-
-      - name: Apply PANDA MINI UI (flat output menu / no auto-start)
-        run: python3 pack/tools/apply_panda_ui.py src
-
-      # 图标为可选步骤：拉不到就保留默认图标，绝不让构建因此失败。
-      # 这张图本身已是 1024×1024、无 alpha、不预切圆角（iPhone 14 Pro 规范），
-      # 直接拷贝而不再过 sips，避免被重新编码成 RGB 把体积从 330 KB 涨回 1.2 MB。
-      - name: Apply Panda app icon (non-fatal)
-        run: |
-          if curl -fsSL --max-time 60 -o /tmp/panda_icon.png "https://aka.doubaocdn.com/s/8O8mNjhVsT"; then
-            cp /tmp/panda_icon.png src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-            echo "icon applied"
-            sips -g pixelWidth -g pixelHeight -g hasAlpha src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png || true
-            ls -l src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          else
-            echo "::warning::icon step skipped, keeping default AppIcon"
-          fi
-
-      - name: Apply optional Pair-Verify tolerance
-        if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
-        run: python3 pack/tools/apply_pairverify_tolerance.py src
-
-      # 方案二：熊猫本机 CarPlay 不再向 iPhone 声明音频，声音留在系统里按路由走（车机蓝牙 A2DP）。
-      # 放在所有 apply_* 之后，让别的补丁仍按原始文本匹配。
-      - name: Apply Panda MINI audio offload (leave CarPlay audio to the head unit's Bluetooth)
-        run: python3 pack/tools/apply_panda_audio_offload.py src
-
-      # 收尾：停止/退出时把音频通道交还出去。CarPlay 会话归 iOS 持有，配件端进程消失后
-      # 导航提示仍会挂在 CarAudio 上直到超时，这里让停止与系统终止两条路径都主动去激活。
-      - name: Apply Panda MINI teardown (release the CarPlay audio route on stop/exit)
-        run: python3 pack/tools/apply_panda_teardown.py src
-
-      # 瘦身：老极核 6.2 寸（Zeeho62Legacy）那条独立通路界面上选不到，熊猫与本机浏览器都不经过它。
-      # 放在所有 apply_* 之后、生成工程之前，脚本自带锚点校验与残留检查，命中异常就直接失败。
-      - name: Slim panda build (drop legacy ZEEHO 6.2in output)
-        run: python3 pack/tools/apply_panda_slim_legacy62.py src
-
-      # 专用化总刀：删 CarLife / CarLink 中继 / 赞赏名录 / BMS 电池卡片（13 个文件），
-      # 首屏按概念稿重排，生成工程时注入 -Osize 与死代码剥离。补丁带 1 行上下文，顺序不能颠倒。
-      - name: Diet panda build (drop CarLife, CarLink, supporter, BMS; -Osize)
-        run: python3 pack/tools/apply_panda_diet.py src
 
       - name: Stage CarPlay identity
-        run: python3 pack/tools/stage_identity.py src
+        run: python3 tools/stage_identity.py src
 
       - name: Show toolchain
         run: |
