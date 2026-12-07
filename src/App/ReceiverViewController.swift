@@ -338,7 +338,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
-        // 0-3 与 8-34 沿用九号三档删除前的编号；4/6/7 空出，避免已存设置错位。
+        // 编号沿用历史取值，4/6/7 留空不占用，避免已存设置错位。
         case browser = 0, carLife = 1, airPlay = 2, tailing = 3
         case zeeho = 5, zeehoSEPlus = 8, zeehoAE2 = 9
         case cfmoto5 = 10, cfmoto62 = 11, cfmoto700MT = 12, cfmoto800MT = 13, cfmoto675SRR = 14

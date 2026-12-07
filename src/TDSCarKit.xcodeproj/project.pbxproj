@@ -104,7 +104,7 @@ B21423E8894281A9047B53A4 = { isa = PBXBuildFile; fileRef = 3BD1454AEC0C62BC619F5
 CA610B987E15A19399379396 = { isa = PBXBuildFile; fileRef = 364FE2A30DCCDEAF6DAE1687; };
 20D1B2651E00E520C5660692 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/NativeReceiver.swift"; sourceTree = "<group>"; };
 BE27C1336410F70E90F0F8CE = { isa = PBXBuildFile; fileRef = 20D1B2651E00E520C5660692; };
-6AF3F2E542AC14DF20A41F8A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/NinebotH264Encoder.swift"; sourceTree = "<group>"; };
+6AF3F2E542AC14DF20A41F8A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/H264Encoder.swift"; sourceTree = "<group>"; };
 64576F6B578385AC20CCF3BF = { isa = PBXBuildFile; fileRef = 6AF3F2E542AC14DF20A41F8A; };
 D82241C28583A4603932C5D9 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ProjectionActivity.swift"; sourceTree = "<group>"; };
 9A097874780AA7E68815E02D = { isa = PBXBuildFile; fileRef = D82241C28583A4603932C5D9; };

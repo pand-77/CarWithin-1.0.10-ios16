@@ -1,4 +1,4 @@
-// Adapted from xmz28/ninebot_pro: NinebotPro/Networking/TailingConnection.swift
+// 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
 import Foundation
 
 struct TailingPhoneInfo {
@@ -484,7 +484,7 @@ final class TailingConnection: @unchecked Sendable {
 
     private func startHeartbeat(_ socket: TailingSocket) {
         // iOS 成功抓包中同屏状态只在启动时发送，反向连接随后用 0x70000000 保活。
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.ninebotpro.tailing.status"))
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.carwithin.tailing.status"))
         var identifier: UInt32 = isZeeho ? 7 : 6
         // 车机是收到本机第一帧保活（0x70000000）之后才回连媒体/视频通道的：
         // 实测 16 轮全是「保活 +2.00 s → 车机回 0x70000001 → +0.25~0.45 s 回连 10711」。

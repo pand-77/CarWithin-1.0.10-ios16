@@ -1,7 +1,7 @@
-// Adapted from xmz28/ninebot_pro: NinebotPro/Networking/TailingProtocol.swift
+// 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
 import Foundation
 
-/// 台铃 PXC 控制、ReqBase 配套通道和逐帧 JPEG；与九号 RTP 分开。
+/// 台铃 PXC 控制、ReqBase 配套通道和逐帧 JPEG。
 enum TailingProtocol {
     struct Control: Equatable {
         let command: UInt32

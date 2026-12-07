@@ -34,10 +34,10 @@ struct BMSCardDisplaySmoke {
                 let composed = BMSVideoCompositor.composite(CIImage(cgImage: image), configuration: card, over: background, in: bounds)
                 let result = try require(CIContext(options: [.useSoftwareRenderer: true]).createCGImage(composed, from: bounds))
                 precondition(result.width == width && result.height == height)
-                if width == 480 { try save(result, "ninebot43-" + scene.rawValue, in: directory) }
+                if width == 480 { try save(result, "legacy43-" + scene.rawValue, in: directory) }
             }
         }
-        print("PASS: all three scene cards render through real Core Image on Ninebot and ZEEHO canvases")
+        print("PASS: all three scene cards render through real Core Image on the shared video canvas")
         var expanded = ANTBMSCardConfiguration(savedFields: ANTBMSCardConfiguration.Field.allCases.map(\.rawValue), styleRawValue: 1)
         let expandedImage = try require(BMSCardRenderer.render(reading, configuration: expanded))
         precondition(expandedImage.height >= 328)

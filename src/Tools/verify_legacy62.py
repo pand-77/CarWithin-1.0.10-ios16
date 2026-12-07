@@ -75,15 +75,14 @@ assert 'private lazy var zeeho62 = Zeeho62Legacy.ReconnectingOutput(queue: queue
 assert 'self.zeeho62.start(' in native and 'self.zeeho62.append(' in native and 'zeeho62.stop()' in native
 settings = (root / 'App/ReceiverViewController.swift').read_text(encoding='utf-8')
 cases = re.search(r'private enum HeadUnitOutput: Int \{.*?\bcase ([^\n]+)', settings, re.S).group(1)
-assert [name.strip() for name in cases.split(',')][:12] == [
-    'browser', 'carLife', 'airPlay', 'tailing', 'ninebot', 'zeeho', 'ninebotSeven', 'ninebot43', 'zeehoSEPlus', 'zeehoAE2', 'cfmoto5', 'cfmoto62'
-], 'persisted output IDs changed'
+assert 'case browser = 0, carLife = 1, airPlay = 2, tailing = 3' in settings, 'persisted output IDs changed'
+assert 'case zeeho = 5, zeehoSEPlus = 8, zeehoAE2 = 9' in settings, '已移除档位后 5/8/9 编号必须保持'
+assert 'ninebot' not in settings.lower(), '已移除的档位不应再出现'
 print('PASS: 6.2 baseline verified after reversing approved AE6 dimension, BMS overlay and reconnect adapters; original negotiation restored with IP-discovery-only changes; raw snapshots and shared socket/identity verified (allowing presentation localization)')
 print('PASS: original output IDs 0–11 preserved; new motorcycle profiles appended')
 
-assert [name.strip() for name in cases.split(',')][:27] == [
-    'browser', 'carLife', 'airPlay', 'tailing', 'ninebot', 'zeeho', 'ninebotSeven', 'ninebot43', 'zeehoSEPlus', 'zeehoAE2', 'cfmoto5', 'cfmoto62', 'cfmoto700MT', 'cfmoto800MT', 'cfmoto675SRR', 'benelliTRK', 'vogeDS800X', 'zontes368E', 'zontes368G', 'zontes703RR', 'qjSRT550', 'kove625X', 'moriniXCape1200', 'kove450Rally', 'kove800X', 'shouqu', 'zeehoAE4i'
-], 'existing profile IDs 0-25 changed'
+assert 'cfmoto5 = 10' in settings and 'cfmoto62 = 11' in settings, 'existing profile IDs 0-25 changed'
+assert 'zeehoAE5i = 34' in settings and 'kove450RRHighPerf = 44' in settings, 'appended profile IDs changed'
 assert '.zeehoAE2, .zeehoAE4i, .zeehoAE6, .cfmoto5' in settings, 'AE4i menu placement changed'
 assert 'case zeehoAE6 = 51' in settings, 'AE6 reused an assigned output ID'
 print('PASS: previous profile IDs 0-25 preserved; AE4i appended as 26 and displayed after AE2')

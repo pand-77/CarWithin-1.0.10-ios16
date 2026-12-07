@@ -1,4 +1,4 @@
-// Adapted from the Ninebot Pro iOS H.264 decoder.
+// 移植自上游工程的 H.264 解码器，署名见 THIRD_PARTY_NOTICES.txt。
 import AVFoundation
 import Foundation
 import VideoToolbox

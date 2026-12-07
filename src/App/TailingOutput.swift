@@ -277,7 +277,7 @@ final class TailingOutputSession: @unchecked Sendable {
     }
 }
 
-/// Adapted from Ninebot Pro FrameCompositor.tailingJPEG. Keep the negotiated canvas size.
+/// 移植自上游工程的 FrameCompositor.tailingJPEG，保留协商好的画布尺寸。
 enum TailingJPEGEncoder {
     static let byteLimit = 24 * 1024
 

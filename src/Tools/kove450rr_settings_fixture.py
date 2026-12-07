@@ -37,7 +37,6 @@ methods = '\n'.join(member(s) for s in (
 # Other tests in this binary supply MotorcycleProfile and the actual display profile.
 prefix = '''
 import Foundation
-enum NinebotOutput { enum Mode { case fiveInch, sevenInch, fourThreeInch } }
 final class KoveSettingsFixture {
     final class Field { var text: String?; var selectedSegmentIndex = 0 }
     let defaults: UserDefaults
@@ -62,8 +61,7 @@ code += '    func checkBrands() {\n' + brands + '''
         precondition(brands.filter { $0.0 == CWL("首驱") }.map { $0.1 } == [[.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]])
     }
     func verify() {
-        let known: [HeadUnitOutput] = [.browser, .carLife, .airPlay, .tailing, .ninebot, .zeeho, .ninebotSeven,
-            .ninebot43, .zeehoSEPlus, .zeehoAE2, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR,
+        let known: [HeadUnitOutput] = [.browser, .carLife, .airPlay, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR,
             .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200,
             .kove450Rally, .kove800X, .shouqu, .zeehoAE4i, .koveInstrument, .zxmoto25, .zxmoto26, .ns150la,
             .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zeehoAE5i, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR,

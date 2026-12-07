@@ -1,4 +1,4 @@
-// Adapted from xmz28/ninebot_pro: NinebotPro/Networking/TailingIdentity.swift
+// 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
 import Foundation
 import Security
 

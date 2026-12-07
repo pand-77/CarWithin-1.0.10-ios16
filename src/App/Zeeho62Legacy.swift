@@ -387,7 +387,7 @@ enum Zeeho62Legacy {
     // END ORIGINAL62 output
 
     // BEGIN ORIGINAL62 connection
-    // Adapted from xmz28/ninebot_pro: NinebotPro/Networking/TailingConnection.swift
+    // 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
     struct TailingDisplayProfile {
         let width: Int
         let height: Int
@@ -748,7 +748,7 @@ enum Zeeho62Legacy {
 
         private func startHeartbeat(_ socket: TailingSocket) {
             // iOS 成功抓包中同屏状态只在启动时发送，反向连接随后用 0x70000000 保活。
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.ninebotpro.tailing.status"))
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.carwithin.tailing.status"))
             var identifier: UInt32 = isZeeho ? 7 : 6
             timer.schedule(deadline: .now() + 2, repeating: 2)
             timer.setEventHandler { [weak self, weak socket] in

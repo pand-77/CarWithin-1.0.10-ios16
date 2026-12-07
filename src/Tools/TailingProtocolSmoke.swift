@@ -1,4 +1,4 @@
-// Adapted from xmz28/ninebot_pro tests/TailingTests.swift. Run Tools/test_tailing.sh.
+// 台铃协议冒烟测试。 Run Tools/test_tailing.sh.
 import Foundation
 import Security
 
@@ -322,7 +322,7 @@ struct TailingTests {
                                      video: reservations[2].localPort, announcement: announcement.localPort)
         reservations.forEach { $0.close() }
         let connection = TailingConnection(localIP: "127.0.0.1", targetIP: "127.0.0.1", profile: profile,
-            phone: TailingPhoneInfo(package: "test.ninebot", versionCode: 2, model: "iPhone", systemVersion: "17.0", width: 1320, height: 2868, rotation: 0),
+            phone: TailingPhoneInfo(package: "test.carwithin", versionCode: 2, model: "iPhone", systemVersion: "17.0", width: 1320, height: 2868, rotation: 0),
             ports: ports, identityProvider: { identity }, log: { _ in })
         defer { connection.close() }
         let result = Box<Error?>(nil)

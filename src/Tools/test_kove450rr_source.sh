@@ -12,6 +12,6 @@ xcrun swiftc -swift-version 5 -parse-as-library \
   "$root"/Sources/TDSCarKitCore/*.swift "$root"/Sources/TDSCarKitCore/Vendor/BigInt/*.swift \
   "$root"/App/{MediaSockets,CarPlayAudio,CarPlayMediaSession,KoveVideoSourceLease}.swift \
   "$root"/App/{TailingSocket,TailingProtocol,TailingDisplayProfile,Zeeho62MediaSize}.swift \
-  "$root"/App/{NinebotProtocol,NinebotH264Encoder,TailingH264Decoder}.swift \
+  "$root"/App/{H264AnnexB,H264Encoder,TailingH264Decoder}.swift \
   "$root"/Tools/{Kove450RRTestVideo,Kove450RRSourceSmoke}.swift "$work/core.o" "$work/dl.o" -o "$work/source-test"
 "$work/source-test"

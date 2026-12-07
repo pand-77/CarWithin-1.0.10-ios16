@@ -1,4 +1,4 @@
-// DL wire layout adapted from NinebotEnhance 2eb54bb (Apache-2.0).
+// DL 报文布局移植自上游开源实现，署名见 THIRD_PARTY_NOTICES.txt。
 // Swift session, validation and telemetry mapping are modified for CarWithin.
 // See App/DL-BMS-LICENSE.txt. No parameter or protection control commands.
 import Foundation

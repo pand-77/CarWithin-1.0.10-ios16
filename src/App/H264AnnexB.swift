@@ -1,7 +1,7 @@
 import Foundation
 
 /// AVCC → Annex-B 转换与 NAL 类型探测。
-/// 这两个工具原本挂在九号协议文件里，九号输出整体移除后只剩 H.264 编码器在用，单独留一份。
+/// AVCC→Annex-B 与 NAL 探测，供 H.264 编码器使用。
 enum H264AnnexB {
     static func convertFromAVCC(_ data: Data) throws -> Data {
         let bytes = [UInt8](data)

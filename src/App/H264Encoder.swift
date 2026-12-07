@@ -1,4 +1,4 @@
-// Adapted from xmz28/ninebot_pro.
+// 移植自上游工程，署名见 THIRD_PARTY_NOTICES.txt。
 import AVFoundation
 import Foundation
 import VideoToolbox

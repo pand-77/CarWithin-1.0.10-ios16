@@ -1,4 +1,4 @@
-// Adapted from the Ninebot Pro iOS non-blocking TCP socket.
+// 移植自上游工程的非阻塞 TCP socket 实现，署名见 THIRD_PARTY_NOTICES.txt。
 import Darwin
 import Foundation
 
