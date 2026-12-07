@@ -521,21 +521,52 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(launch, at: 3)
 
         // 概念稿的三段：输出方式切换 + 底部声音/日志条
-        let modeControl = UISegmentedControl(items: ["CarPlay", CWL("Android Auto")])
-        modeControl.selectedSegmentIndex = 0
-        modeControl.setEnabled(false, forSegmentAt: 1) // 当前只实现 CarPlay，另一档占位不启用
-        modeControl.selectedSegmentTintColor = Self.pandaBrandBlue
-        modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .normal)
-        modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .selected)
+        // 概念稿是胶囊分段：外层浅灰胶囊，选中段蓝色胶囊。
+        let modePill = UIView()
+        modePill.backgroundColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark ? UIColor.tertiarySystemFill : UIColor(white: 0.94, alpha: 1)
+        }
+        modePill.layer.cornerRadius = 20; modePill.layer.cornerCurve = .continuous
+        var carPlayConfig = UIButton.Configuration.filled()
+        carPlayConfig.title = "CarPlay"
+        carPlayConfig.image = UIImage(systemName: "car.fill")
+        carPlayConfig.imagePadding = 6
+        carPlayConfig.baseBackgroundColor = Self.pandaBrandBlue
+        carPlayConfig.baseForegroundColor = .white
+        carPlayConfig.cornerStyle = .capsule
+        carPlayConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming; out.font = .systemFont(ofSize: 14, weight: .semibold); return out
+        }
+        let carPlaySegment = UIButton(configuration: carPlayConfig)
+        var androidConfig = UIButton.Configuration.plain()
+        androidConfig.title = CWL("Android Auto")
+        androidConfig.image = UIImage(systemName: "car.fill")
+        androidConfig.imagePadding = 6
+        androidConfig.baseForegroundColor = .secondaryLabel
+        androidConfig.cornerStyle = .capsule
+        androidConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming; out.font = .systemFont(ofSize: 14, weight: .semibold); return out
+        }
+        let androidSegment = UIButton(configuration: androidConfig)
+        androidSegment.isEnabled = false // 当前只实现 CarPlay，另一档占位不启用
         let modeWrap = UIView()
-        modeControl.translatesAutoresizingMaskIntoConstraints = false
-        modeWrap.addSubview(modeControl)
+        [carPlaySegment, androidSegment].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; modePill.addSubview($0) }
+        modePill.translatesAutoresizingMaskIntoConstraints = false
+        modeWrap.addSubview(modePill)
         NSLayoutConstraint.activate([
-            modeControl.centerXAnchor.constraint(equalTo: modeWrap.centerXAnchor),
-            modeControl.widthAnchor.constraint(equalToConstant: 220),
-            modeControl.heightAnchor.constraint(equalToConstant: 40),
-            modeControl.topAnchor.constraint(equalTo: modeWrap.topAnchor),
-            modeControl.bottomAnchor.constraint(equalTo: modeWrap.bottomAnchor)
+            modePill.centerXAnchor.constraint(equalTo: modeWrap.centerXAnchor),
+            modePill.widthAnchor.constraint(equalToConstant: 220),
+            modePill.heightAnchor.constraint(equalToConstant: 40),
+            modePill.topAnchor.constraint(equalTo: modeWrap.topAnchor),
+            modePill.bottomAnchor.constraint(equalTo: modeWrap.bottomAnchor),
+            carPlaySegment.leadingAnchor.constraint(equalTo: modePill.leadingAnchor, constant: 4),
+            carPlaySegment.topAnchor.constraint(equalTo: modePill.topAnchor, constant: 4),
+            carPlaySegment.bottomAnchor.constraint(equalTo: modePill.bottomAnchor, constant: -4),
+            carPlaySegment.widthAnchor.constraint(equalTo: modePill.widthAnchor, multiplier: 0.44),
+            androidSegment.leadingAnchor.constraint(equalTo: carPlaySegment.trailingAnchor, constant: 2),
+            androidSegment.trailingAnchor.constraint(equalTo: modePill.trailingAnchor, constant: -6),
+            androidSegment.topAnchor.constraint(equalTo: modePill.topAnchor, constant: 4),
+            androidSegment.bottomAnchor.constraint(equalTo: modePill.bottomAnchor, constant: -4)
         ])
         modeWrapView = modeWrap
         stack.insertArrangedSubview(modeWrap, at: 4)
@@ -679,7 +710,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
-        fullscreenButton.configuration = .borderedProminent()
+        fullscreenButton.configuration = .gray()
         fullscreenButton.setTitle(CWL("全屏显示"), for: .normal)
         fullscreenButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
         fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
