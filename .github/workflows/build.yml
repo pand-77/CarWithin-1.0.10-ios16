@@ -130,6 +130,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.pairverify_tolerance
         run: python3 pack/tools/apply_pairverify_tolerance.py src
 
+      # 方案二：熊猫本机 CarPlay 不再向 iPhone 声明音频，声音留在系统里按路由走（车机蓝牙 A2DP）。
+      # 放在所有 apply_* 之后，让别的补丁仍按原始文本匹配。
+      - name: Apply Panda MINI audio offload (leave CarPlay audio to the head unit's Bluetooth)
+        run: python3 pack/tools/apply_panda_audio_offload.py src
+
       # 瘦身：老极核 6.2 寸（Zeeho62Legacy）那条独立通路界面上选不到，熊猫与本机浏览器都不经过它。
       # 放在所有 apply_* 之后、生成工程之前，脚本自带锚点校验与残留检查，命中异常就直接失败。
       - name: Slim panda build (drop legacy ZEEHO 6.2in output)
