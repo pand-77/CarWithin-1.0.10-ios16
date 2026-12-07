@@ -687,7 +687,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Panda"
+        title = CWL("熊猫")
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
@@ -805,7 +805,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         detailCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 20)
         detailCard.backgroundColor = .secondarySystemGroupedBackground
         detailCard.layer.cornerRadius = 24; detailCard.layer.cornerCurve = .continuous
-        stack.insertArrangedSubview(detailCard, at: 1)
 
         // panda-cards
         let conn = UIStackView(arrangedSubviews: [
@@ -823,7 +822,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let stats = UIStackView(arrangedSubviews: [
             Self.pandaTile("leaf.fill", .systemGreen, CWL("低碳出行"), CWL("节能 · 环保")),
             Self.pandaTile("location.fill", .systemOrange, CWL("车辆定位"), CWL("查看车辆位置")),
-            Self.pandaTile("speedometer", Self.pandaBrandBlue, CWL("画质"), CWL("1024×496 · 30FPS"))
+            Self.pandaTile("car.fill", Self.pandaBrandBlue, CWL("车辆状态"), CWL("电量 · 里程"))
         ])
         stats.axis = .horizontal; stats.distribution = .fillEqually; stats.alignment = .top; stats.spacing = 12
         stats.isLayoutMarginsRelativeArrangement = true
@@ -840,6 +839,41 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(conn, at: 1)
         stack.insertArrangedSubview(stats, at: 2)
         stack.insertArrangedSubview(launch, at: 3)
+
+        // 概念稿的三段：输出方式切换 + 底部声音/日志条
+        let modeControl = UISegmentedControl(items: ["CarPlay", CWL("Android Auto")])
+        modeControl.selectedSegmentIndex = 0
+        modeControl.setEnabled(false, forSegmentAt: 1) // 当前只实现 CarPlay，另一档占位不启用
+        modeControl.selectedSegmentTintColor = Self.pandaBrandBlue
+        stack.insertArrangedSubview(modeControl, at: 4)
+
+        var soundConfig = UIButton.Configuration.plain()
+        soundConfig.title = CWL("声音：") + audioRouteDescription
+        soundConfig.image = UIImage(systemName: "speaker.wave.2.fill")
+        soundConfig.imagePadding = 6
+        soundConfig.baseForegroundColor = .secondaryLabel
+        soundConfig.contentInsets = .zero
+        let soundButton = UIButton(configuration: soundConfig)
+        soundButton.contentHorizontalAlignment = .leading
+        soundButton.addAction(UIAction { [weak self] _ in self?.revealSettings() }, for: .touchUpInside)
+
+        var logConfig = UIButton.Configuration.gray()
+        logConfig.title = CWL("日志")
+        logConfig.cornerStyle = .capsule
+        logConfig.baseForegroundColor = .secondaryLabel
+        logConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+        let logButton = UIButton(configuration: logConfig)
+        logButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.revealSettings()
+            self.settingsNavigation?.pushViewController(self.logPage(), animated: true)
+        }, for: .touchUpInside)
+
+        let bottomBar = UIStackView(arrangedSubviews: [soundButton, UIView(), logButton])
+        bottomBar.axis = .horizontal; bottomBar.alignment = .center; bottomBar.spacing = 8
+        bottomBar.isLayoutMarginsRelativeArrangement = true
+        bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        stack.insertArrangedSubview(bottomBar, at: 5)
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -903,7 +937,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
         zeehoCard.addArrangedSubview(zeehoSettings)
         stack.addArrangedSubview(zeehoCard)
-        stack.addArrangedSubview(inlineVideoContainer)
+        stack.addArrangedSubview(detailCard)
+        stack.insertArrangedSubview(inlineVideoContainer, at: 6)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
@@ -918,11 +953,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
-        stack.addArrangedSubview(videoActions)
+        stack.insertArrangedSubview(videoActions, at: 7)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
-        stack.addArrangedSubview(controlBar)
+        stack.insertArrangedSubview(controlBar, at: 8)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -1335,7 +1370,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                            multiplier: CGFloat(height) / CGFloat(width))
-        videoHeight.priority = .defaultLow
+        // 低优先级会被 stack 压成 0 高，首屏就看不到画面了
+        videoHeight.priority = .required
         videoHeight.isActive = true
     }
     @objc private func keepAliveChanged() {
