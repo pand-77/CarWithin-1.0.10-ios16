@@ -114,14 +114,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let logView = UITextView()
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
-    private let previewCornerOverlay = UIView()
     private var stackLeading: NSLayoutConstraint?
     private var stackTrailing: NSLayoutConstraint?
     private weak var previewCardView: UIView?
     private weak var metricsRowView: UIStackView?
     private weak var runStatusBarView: UIView?
     private weak var heroCardView: UIStackView?
-    private weak var modeWrapView: UIView?
     private weak var bottomBarView: UIStackView?
     private let capLabel = UILabel()
     private weak var launchStack: UIStackView?
@@ -445,7 +443,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         applyAppearance()
         refreshVideoOutputSummary()
 
-        startButton.configuration = .filled(); startButton.setTitle(CWL("启动 CarPlay"), for: .normal)
+        startButton.configuration = .filled()
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
         startButton.configuration?.cornerStyle = .capsule
         startButton.configuration?.image = UIImage(systemName: "play.fill")
@@ -472,57 +470,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         launch.axis = .vertical; launch.spacing = 10
         stack.insertArrangedSubview(launch, at: 1)
 
-        // 概念稿的三段：输出方式切换 + 底部声音/日志条
-        // 概念稿是胶囊分段：外层浅灰胶囊，选中段蓝色胶囊。
-        let modePill = UIView()
-        modePill.backgroundColor = UIColor { trait in
-            trait.userInterfaceStyle == .dark ? UIColor.tertiarySystemFill : UIColor(white: 0.94, alpha: 1)
-        }
-        modePill.layer.cornerRadius = 20; modePill.layer.cornerCurve = .continuous
-        var carPlayConfig = UIButton.Configuration.filled()
-        carPlayConfig.title = "CarPlay"
-        carPlayConfig.image = UIImage(systemName: "car.fill")
-        carPlayConfig.imagePadding = 6
-        carPlayConfig.baseBackgroundColor = Self.pandaBrandBlue
-        carPlayConfig.baseForegroundColor = .white
-        carPlayConfig.cornerStyle = .capsule
-        carPlayConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming; out.font = .systemFont(ofSize: 14, weight: .semibold); return out
-        }
-        let carPlaySegment = UIButton(configuration: carPlayConfig)
-        var androidConfig = UIButton.Configuration.plain()
-        androidConfig.title = CWL("Android Auto")
-        androidConfig.image = UIImage(systemName: "car.fill")
-        androidConfig.imagePadding = 6
-        androidConfig.baseForegroundColor = .secondaryLabel
-        androidConfig.cornerStyle = .capsule
-        androidConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming; out.font = .systemFont(ofSize: 14, weight: .semibold); return out
-        }
-        let androidSegment = UIButton(configuration: androidConfig)
-        androidSegment.isEnabled = false // 当前只实现 CarPlay，另一档占位不启用
-        let modeWrap = UIView()
-        [carPlaySegment, androidSegment].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; modePill.addSubview($0) }
-        modePill.translatesAutoresizingMaskIntoConstraints = false
-        modeWrap.addSubview(modePill)
-        NSLayoutConstraint.activate([
-            modePill.centerXAnchor.constraint(equalTo: modeWrap.centerXAnchor),
-            modePill.widthAnchor.constraint(equalToConstant: 220),
-            modePill.heightAnchor.constraint(equalToConstant: 40),
-            modePill.topAnchor.constraint(equalTo: modeWrap.topAnchor),
-            modePill.bottomAnchor.constraint(equalTo: modeWrap.bottomAnchor),
-            carPlaySegment.leadingAnchor.constraint(equalTo: modePill.leadingAnchor, constant: 4),
-            carPlaySegment.topAnchor.constraint(equalTo: modePill.topAnchor, constant: 4),
-            carPlaySegment.bottomAnchor.constraint(equalTo: modePill.bottomAnchor, constant: -4),
-            carPlaySegment.widthAnchor.constraint(equalTo: modePill.widthAnchor, multiplier: 0.44),
-            androidSegment.leadingAnchor.constraint(equalTo: carPlaySegment.trailingAnchor, constant: 2),
-            androidSegment.trailingAnchor.constraint(equalTo: modePill.trailingAnchor, constant: -6),
-            androidSegment.topAnchor.constraint(equalTo: modePill.topAnchor, constant: 4),
-            androidSegment.bottomAnchor.constraint(equalTo: modePill.bottomAnchor, constant: -4)
-        ])
-        modeWrapView = modeWrap
-        stack.insertArrangedSubview(modeWrap, at: 2)
-
+        // 只有 CarPlay 一种输出，分段切换没有意义，已删除。
         var soundConfig = UIButton.Configuration.plain()
         soundConfig.title = CWL("声音：") + audioRouteDescription
         soundConfig.image = UIImage(systemName: "speaker.wave.2.fill")
@@ -556,7 +504,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bottomBar.isLayoutMarginsRelativeArrangement = true
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         bottomBarView = bottomBar
-        stack.insertArrangedSubview(bottomBar, at: 3)
+        stack.insertArrangedSubview(bottomBar, at: 2)
 
         configureConnectionCard(pandaCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
             instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机 APP 打开车机投屏导航。车机出画后立刻切回或划掉车机 APP。"), status: pandaCardStatus)
@@ -598,47 +546,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         inlineVideoContainer.clipsToBounds = false
         inlineVideoContainer.translatesAutoresizingMaskIntoConstraints = false
         previewCard.addSubview(inlineVideoContainer)
-        // 圆角改用视觉遮罩：一圈圆角描边 + 四个卡片底色角块，盖住画面直角，效果同 12pt 圆角。
-        previewCornerOverlay.isUserInteractionEnabled = false
-        previewCornerOverlay.backgroundColor = .clear
-        previewCornerOverlay.layer.borderWidth = 1
-        previewCornerOverlay.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        previewCornerOverlay.layer.cornerRadius = 12
-        previewCornerOverlay.layer.cornerCurve = .continuous
-        previewCornerOverlay.translatesAutoresizingMaskIntoConstraints = false
-        inlineVideoContainer.addSubview(previewCornerOverlay)
-        let coverRadius: CGFloat = 12
-        let coverFill = previewCard.backgroundColor ?? .black
-        // 每个角块的内角圆点，取决于块贴在容器的哪个角（块局部坐标）。
-        let covers: [(CGFloat, CGFloat)] = [(0, 0), (coverRadius, 0),
-                                            (0, coverRadius), (coverRadius, coverRadius)]
-        let coverAnchors: [(NSLayoutConstraint.Attribute, NSLayoutConstraint.Attribute)] = [
-            (.leading, .top), (.trailing, .top), (.leading, .bottom), (.trailing, .bottom)
-        ]
-        for (index, center) in covers.enumerated() {
-            let cover = UIView()
-            cover.isUserInteractionEnabled = false
-            cover.translatesAutoresizingMaskIntoConstraints = false
-            let shape = CAShapeLayer()
-            shape.frame = CGRect(x: 0, y: 0, width: coverRadius, height: coverRadius)
-            let path = UIBezierPath(rect: shape.frame)
-            path.append(UIBezierPath(arcCenter: CGPoint(x: center.0, y: center.1), radius: coverRadius,
-                                     startAngle: 0, endAngle: .pi * 2, clockwise: true))
-            shape.path = path.cgPath
-            shape.fillRule = .evenOdd
-            shape.fillColor = coverFill.cgColor
-            cover.layer.addSublayer(shape)
-            previewCornerOverlay.addSubview(cover)
-            let anchors = coverAnchors[index]
-            NSLayoutConstraint.activate([
-                cover.widthAnchor.constraint(equalToConstant: coverRadius),
-                cover.heightAnchor.constraint(equalToConstant: coverRadius),
-                NSLayoutConstraint(item: cover, attribute: anchors.0, relatedBy: .equal,
-                                   toItem: previewCornerOverlay, attribute: anchors.0, multiplier: 1, constant: 0),
-                NSLayoutConstraint(item: cover, attribute: anchors.1, relatedBy: .equal,
-                                   toItem: previewCornerOverlay, attribute: anchors.1, multiplier: 1, constant: 0)
-            ])
-        }
+        // 画面直接铺满方角容器：不加白边、不做圆角裁剪（clipsToBounds 会让视频层不渲染）。
         NSLayoutConstraint.activate([
             previewHeader.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 14),
             previewHeader.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 14),
@@ -646,11 +554,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             inlineVideoContainer.topAnchor.constraint(equalTo: previewHeader.bottomAnchor, constant: 10),
             inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 10),
             inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -10),
-            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -10),
-            previewCornerOverlay.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor),
-            previewCornerOverlay.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
-            previewCornerOverlay.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
-            previewCornerOverlay.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
+            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -10)
         ])
         let metricTiles = [CWL("分辨率"), CWL("帧率"), CWL("码率")].enumerated().map { index, title -> UIView in
             let name = UILabel(); name.text = title
@@ -969,7 +873,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// 对照概念稿：未连接 = 车辆卡 + 启动按钮；连接后切成预览 + 数据 + 状态 + 停止。
     /// 按钮文案与配色只在这里决定，别处不许直接 setTitle，避免两处互相覆盖。
-    private func applyLayoutMode() {
+    private func applyLayoutMode(animated: Bool = false) {
+        if animated { view.layoutIfNeeded() }
         let live = running
         let waiting = !live && waitingForNetwork
         navigationController?.navigationBar.prefersLargeTitles = live
@@ -995,7 +900,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         metricsRowView?.isHidden = !live
         runStatusBarView?.isHidden = !live
         heroCardView?.isHidden = live
-        modeWrapView?.isHidden = live
         bottomBarView?.isHidden = live
         // 全屏/画中画与控制条跟着会话显示，不再等首帧（黑屏时也要能点全屏）。
         videoActions.isHidden = !live
@@ -1023,15 +927,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.imagePadding = 8
         config.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 24, bottom: 20, trailing: 24)
         startButton.configuration = config
+        // setTitle 会同步写回 configuration.title；两边用同一份文案，避免继承旧的「启动 CarPlay」。
+        startButton.setTitle(config.title, for: .normal)
         if live {
             capLabel.text = keepAliveSwitch.isOn ? CWL("锁屏后继续运行已开启") : CWL("锁屏后继续运行未开启")
-            view.layoutIfNeeded()
         } else if waiting {
             capLabel.text = CWL("正在等待 Wi-Fi 分配 IP 地址…")
         } else {
             let ssid = WiFiPresetStore.selected()?.ssid
             capLabel.text = ssid.map { CWL("等待启动 · {1} · 自动查找车机 IP", [$0]) }
                 ?? CWL("等待启动 · 自动查找车机 IP")
+        }
+        if animated, !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            view.layoutIfNeeded()
         }
     }
 
@@ -1272,7 +1184,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             videoSurface.bottomAnchor.constraint(equalTo: inlineVideoContainer.bottomAnchor)
         ]
         NSLayoutConstraint.activate(inlineVideoConstraints)
-        inlineVideoContainer.bringSubviewToFront(previewCornerOverlay)
     }
 
     @objc private func networkNameChanged() {
@@ -1486,7 +1397,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
         if keepAliveSwitch.isOn { keepAlive.start() }
         view.endEditing(true)
-        running = true; setEditing(false); applyLayoutMode()
+        running = true; setEditing(false); applyLayoutMode(animated: true)
         statusLabel.text = CWL("正在启动本机 CarPlay…")
         updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
         UIApplication.shared.isIdleTimerDisabled = true
@@ -1618,7 +1529,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         waitingForNetwork = false
         clearStartupHint()
         running = false
-        applyLayoutMode()
+        applyLayoutMode(animated: true)
         sessionHasVehicleButton = false
         pendingRestartReason = nil
         pictureInPicture.stop { [weak self] in
