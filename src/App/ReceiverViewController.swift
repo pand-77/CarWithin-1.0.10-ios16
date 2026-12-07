@@ -621,15 +621,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         let metricTiles = [CWL("分辨率"), CWL("帧率"), CWL("码率")].enumerated().map { index, title -> UIView in
             let name = UILabel(); name.text = title
-            name.font = .systemFont(ofSize: 11); name.textColor = .secondaryLabel
+            name.font = .systemFont(ofSize: 10.5); name.textColor = .secondaryLabel
             let value = UILabel()
             value.text = ["1024×496", "30 FPS", selectedPandaBitrate.title][index]
-            value.font = .systemFont(ofSize: 17, weight: .semibold); value.textColor = .label
-            value.adjustsFontSizeToFitWidth = true; value.minimumScaleFactor = 0.7
+            value.font = .systemFont(ofSize: 15, weight: .semibold); value.textColor = .label
+            value.adjustsFontSizeToFitWidth = true; value.minimumScaleFactor = 0.55
             let tile = UIStackView(arrangedSubviews: [name, value])
             tile.axis = .vertical; tile.spacing = 4; tile.alignment = .leading
             tile.isLayoutMarginsRelativeArrangement = true
-            tile.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+            tile.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
             tile.backgroundColor = .secondarySystemGroupedBackground
             tile.layer.cornerRadius = 16; tile.layer.cornerCurve = .continuous
             return tile
@@ -648,6 +648,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let barLabel = UILabel()
         barLabel.text = CWL("已连接熊猫车机 · 投屏中")
         barLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        barLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         barLabel.textColor = Self.pandaBrandBlue
         let barRow = UIStackView(arrangedSubviews: [barDot, barLabel, UIView()])
         barRow.axis = .horizontal; barRow.alignment = .center; barRow.spacing = 8
@@ -697,16 +698,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         scroll.keyboardDismissMode = .interactive
         scroll.panGestureRecognizer.require(toFail: videoSurface.touchOwnershipGestureRecognizer)
         view.addSubview(scroll); scroll.addSubview(stack)
-        let preferredWidth = stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -48)
-        preferredWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
-            preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
+            // 左右 required 贴边：内容再窄也不会把整列挤成一条。
+            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24)
         ])
         // 首屏就把画面层装进内嵌容器：只有全屏退出时才会走 restore，否则内嵌永远是空的。
         applyLayoutMode()
@@ -1009,7 +1008,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
-        pandaCard.isHidden = false
         if !running {
             let address = usesAutomaticPandaAddress ? "自动查找车机 IP" : "车机 IP：\(pandaAddressField.text ?? "192.168.0.1")"
             updatePandaStatus("等待启动 CarPlay · \(address)")
@@ -1549,8 +1547,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNetworkSummary()
         refreshVideoOutputSummary()
         startButton.isEnabled = identity != nil
-        startButton.configuration?.image = UIImage(systemName: "play.fill")
-        startButton.setTitle(CWL("启动 CarPlay"), for: .normal)
+        if !running { applyLayoutMode() }
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("准备就绪")
         refreshCurrentNetwork(requestPermission: false)
     }
