@@ -133,20 +133,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 接收器连续重建次数：三次之后停下等用户。
     private var receiverFailureRestarts = 0
     private let keepAliveSwitch = UISwitch()
-    private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
-    private enum HeadUnitOutput: Int {
-        // Persisted in headUnitOutputV2. 历史编号保留，避免已存设置错位。
-        case pandaMini = 34
-        // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.pandaMini]
-        var menuIndex: Int { Self.menuOrder.firstIndex(of: self) ?? 0 }
+    /// 输出固定为熊猫 MINI：只有一个成员，没有可选项，所以不做成控件。
+    private enum HeadUnitOutput {
+        case pandaMini
 
         var title: String { "熊猫" }
-        var pandaProfile: TailingDisplayProfile { .pandaMini }
-    }
-    private var outputMode: HeadUnitOutput {
-        let index = headUnitOutput.selectedSegmentIndex
-        return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .pandaMini
     }
     // 熊猫 MINI（本机 CarPlay）：不再强制 audioEnabled。
     // 「由 iPhone 输出」= 不向 iPhone 声明音频，CarPlay 的声音留在系统里按路由走（车机蓝牙 A2DP）。
@@ -277,7 +268,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 await activity.update(content)
             }
         } else if UIApplication.shared.applicationState == .active, ActivityAuthorizationInfo().areActivitiesEnabled {
-            let attributes = ProjectionActivity(output: headUnitOutput.selectedTitle, startedAt: .now)
+            let attributes = ProjectionActivity(output: HeadUnitOutput.pandaMini.title, startedAt: .now)
             do {
                 projectionActivity = try Activity.request(attributes: attributes, content: content)
                 projectionLastPhase = phase
@@ -413,7 +404,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         specLabel.font = .systemFont(ofSize: 12.5)
         specLabel.textColor = .secondaryLabel
         specLabel.adjustsFontForContentSizeCategory = true
-        specLabel.isHidden = !isPandaMiniSelected
         specLabel.tag = 7301
         let copyLabel = UILabel() // panda-copy
         copyLabel.text = CWL("小巧灵动，出行更轻松\n让每一段旅程，都有熊猫的陪伴")
@@ -725,7 +715,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.refreshFullscreenExitButton()
         }
         receiver.onPandaState = { [weak self] message in
-            guard let self, self.running, self.outputMode.pandaProfile != nil else { return }
+            guard let self, self.running else { return }
             self.updatePandaStatus(message)
         }
         receiver.onCarUIRequested = { [weak self] in
@@ -1075,7 +1065,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.oemIconPNG = customVehicleIcon ?? Self.carButtonIcon
             config.oemIconLabel = String((nameField.text ?? "").prefix(12)).isEmpty ? "CarWithin" : String((nameField.text ?? "").prefix(12))
         }
-        log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: headUnitOutput.selectedTitle), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
+        log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: HeadUnitOutput.pandaMini.title), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         // 熊猫 MINI 要反控触屏：这个开关不开，onInput 为 nil，
         // 触摸即使解析成功也会被静默丢掉（日志里只剩 0x20 原文）。
         config.pandaHandlebarInput = true
@@ -1248,7 +1238,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
         }
     }
-    @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
+    private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
@@ -1306,7 +1296,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         saveDisplaySettings()
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex != 0, forKey: "pictureInPictureEnabled")
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
-        saveHeadUnitOutput()
+        savePandaAddress()
         UserDefaults.standard.set(config.name, forKey: "receiverName")
         return true
     }
@@ -1598,8 +1588,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHintTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
     }
-    /// 主界面规格行只在熊猫档位显示。
-    fileprivate var isPandaMiniSelected: Bool { headUnitOutput.selectedSegmentIndex == HeadUnitOutput.pandaMini.menuIndex }
 
     private func modeChanged() {
         heading.attributedText = NSMutableAttributedString(string: CWL("熊猫 MINI"))
@@ -1620,7 +1608,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carButtonSwitch.isEnabled = value
         driveControl.isEnabled = value
         transportProbeButton.isEnabled = value
-        headUnitOutput.isEnabled = value
         // 码率与编码档位只影响下一轮会话：投屏中直接锁住，比点了没反应更诚实。
         pandaBitrateControl.isEnabled = value
         pandaProfileControl.isEnabled = value
@@ -1749,7 +1736,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stop()
         }
     }
-    @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
+    private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
     private func log(_ message: String) {
         let timestamp = logClock.string(from: Date())
         lines.append("\(timestamp)  \(message)"); if lines.count > 200 { lines.removeFirst(lines.count - 200) }
@@ -1768,9 +1755,6 @@ extension ReceiverViewController {
     /// Initial values and change handlers for every setting control. The controls live on the
     /// settings pages; the rest of this controller reads them directly.
     fileprivate func configureSettingsControls() {
-        // 两个输出直接作为一级菜单项，不再折叠成「熊猫 / 其它」分组。
-        headUnitOutput.groups = []
-
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
             defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
@@ -1791,20 +1775,10 @@ extension ReceiverViewController {
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
-        if !defaults.bool(forKey: "didForcePandaOutputV1") {
-            defaults.set(HeadUnitOutput.pandaMini.rawValue, forKey: "headUnitOutputV2")
-            defaults.set(true, forKey: "didForcePandaOutputV1")
-        }
-        let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
-        let migratedOutput: HeadUnitOutput = .pandaMini
-        let restoredOutput = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) ?? migratedOutput
-        // Retired output IDs stay reserved so existing preferences cannot select a different vehicle.
-        headUnitOutput.selectedSegmentIndex = HeadUnitOutput.menuOrder.firstIndex(of: restoredOutput) ?? HeadUnitOutput.pandaMini.menuIndex
-        headUnitOutput.addTarget(self, action: #selector(headUnitOutputChanged), for: .valueChanged)
         for (field, key) in [(pandaAddressField, "pandaAddress")] {
             field.text = defaults.string(forKey: key) ?? "192.168.0.1"
             field.keyboardType = .decimalPad
-            field.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+            field.addTarget(self, action: #selector(savePandaAddress), for: .editingDidEnd)
         }
         pandaFixedIPSwitch.isOn = defaults.object(forKey: "pandaFixedIP") as? Bool ?? true
         pandaFixedIPSwitch.addTarget(self, action: #selector(pandaFixedIPChanged), for: .valueChanged)
@@ -1831,8 +1805,7 @@ extension ReceiverViewController {
         }
     }
 
-    @objc private func saveHeadUnitOutput() {
-        UserDefaults.standard.set(outputMode.rawValue, forKey: "headUnitOutputV2")
+    @objc private func savePandaAddress() {
         UserDefaults.standard.set(pandaAddressField.text ?? "", forKey: "pandaAddress")
         refreshVideoOutputSummary()
     }
@@ -1855,20 +1828,13 @@ extension ReceiverViewController {
         refreshVideoOutputSummary()
         reloadVisibleSettings()
     }
-    @objc private func headUnitOutputChanged() {
-        saveHeadUnitOutput()
-        refreshNetworkSummary()
-        refreshVideoOutputSummary()
-        updateVideoAspect()
-        reloadVisibleSettings()
-    }
     @objc private func receiverNameChanged() {
         guard !running else { return }
         UserDefaults.standard.set(nameField.text ?? "CarWithin", forKey: "receiverName")
     }
 
     /// Shows settings and, when needed, takes the user to the relevant connection settings.
-    func revealSettings(wifi: Bool = false, output: Bool = false, vehicle: Bool = false) {
+    func revealSettings(wifi: Bool = false, output: Bool = false) {
         view.endEditing(true)
         if let navigation = settingsNavigation {
             if wifi, activeWiFiForm == nil {
@@ -1894,7 +1860,7 @@ extension ReceiverViewController {
     fileprivate func settingsDismissed() {
         view.endEditing(true)
         UserDefaults.standard.set(nameField.text ?? "CarWithin", forKey: "receiverName")
-        saveHeadUnitOutput()
+        savePandaAddress()
         refreshNetworkSummary(); refreshVideoOutputSummary(); updateVideoAspect()
         updatePictureInPicturePolicy()
     }
@@ -1951,8 +1917,7 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.wifiForm(adding: true) })
             }
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
-            // 输出只有熊猫这一种（menuOrder 只有 pandaMini），留着这个可点的选择器
-            // 等于让用户点开一个只有一项的菜单，所以整行去掉，输出在代码里固定为熊猫。
+            // 输出固定为熊猫 MINI：页面只留地址与画面档位，不再提供输出选择器。
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             return [
                 SettingsSection(CWL("连接与输出"), connection),
@@ -1977,7 +1942,7 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面")) { [unowned self] in
             [
-                SettingsSection(headUnitOutput.selectedTitle, footer: CWL("自动码率随帧率算：30 FPS 约 4.5 Mbit/s，文字偏紧时可手动选 6 或 8。Main 用 CABAC，同码率比 Baseline 更锐；车机画面若黑屏或花屏，切回 Baseline。这两项只影响下一轮会话，投屏中会锁定，停止后改。"), [
+                SettingsSection(HeadUnitOutput.pandaMini.title, footer: CWL("自动码率随帧率算：30 FPS 约 4.5 Mbit/s，文字偏紧时可手动选 6 或 8。Main 用 CABAC，同码率比 Baseline 更锐；车机画面若黑屏或花屏，切回 Baseline。这两项只影响下一轮会话，投屏中会锁定，停止后改。"), [
                     .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedPandaFrameRate.rawValue) FPS"),
                     .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl),
                     .control(CWL("编码档位"), icon: ("square.stack.3d.up.fill", .systemBlue), pandaProfileControl)

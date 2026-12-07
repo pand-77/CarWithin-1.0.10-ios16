@@ -376,16 +376,16 @@ final class NativeReceiver {
                     }
                 }
                 if complete || error != nil {
-                    self.finishReceive(connection, id: id, state: state)
+                    self.finishReceive(connection, id: id)
                 }
                 else { self.receive(connection, id: id, state: state, configuration: configuration, identity: identity) }
             } catch {
                 self.log(CWL("控制连接被拒绝：{1}", [String(describing: error)]))
-                self.finishReceive(connection, id: id, state: state)
+                self.finishReceive(connection, id: id)
             }
         }
     }
-    private func finishReceive(_ connection: NWConnection, id: UUID, state: SessionState) {
+    private func finishReceive(_ connection: NWConnection, id: UUID) {
         connection.cancel(); connections.removeValue(forKey: id)
     }
     private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,

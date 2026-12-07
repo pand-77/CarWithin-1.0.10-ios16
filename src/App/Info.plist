@@ -38,8 +38,6 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>CarWithin 使用蓝牙与熊猫 MINI 车机配对，用于启动投屏和传输控制指令。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_tds-carkit._tcp</string>
@@ -77,7 +75,6 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-		<string>bluetooth-central</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
