@@ -23,17 +23,22 @@ final class NativeReceiver {
     }
     #if DEBUG
     private var diagnosticStarted = ProcessInfo.processInfo.systemUptime
-    private var diagnosticCPU = TailingPerformanceDiagnostics.cpuTime()
+    private var diagnosticCPU = NativeReceiver.cpuTime()
     private var diagnosticFrames = 0, diagnosticBytes = 0
     private var diagnosticPreviousArrival: Double?
     private var diagnosticGap = 0.0, diagnosticWork = 0.0, diagnosticMainDelay = 0.0, diagnosticMainWork = 0.0
+    static func cpuTime() -> Double {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
+        return Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+    }
     private func recordPerformance(arrival: Double, bytes: Int, work: Double) {
         diagnosticFrames += 1; diagnosticBytes += bytes
         if let previous = diagnosticPreviousArrival { diagnosticGap = max(diagnosticGap, arrival - previous) }
         diagnosticPreviousArrival = arrival; diagnosticWork = max(diagnosticWork, work)
         let elapsed = arrival - diagnosticStarted
         guard elapsed >= 5 else { return }
-        let cpu = TailingPerformanceDiagnostics.cpuTime()
+        let cpu = NativeReceiver.cpuTime()
         log(String(format: CWL("接收性能：输入 %.1f FPS / %.0f KiB/s，最大帧间隔 %.0f ms，转发最大 %.1f ms，本机队列 %d，主线程排队/处理最大 %.1f/%.1f ms，CPU %.0f%%（单核100%%），热状态 %d，低电量模式 %d"),
             Double(diagnosticFrames) / elapsed, Double(diagnosticBytes) / elapsed / 1024,
             diagnosticGap * 1000, diagnosticWork * 1000, localInFlight,
@@ -56,14 +61,8 @@ final class NativeReceiver {
     private var sessionStartUptime: TimeInterval?
     private var loggedFirstVideo = false
     private var airPlayIdentity: AirPlayCredentials?
-    private let videoOutput = VideoOutputServer()
     private let zeeho = ZeehoOutput()
     var onZeehoState: ((String) -> Void)?
-    /// Main thread: the primary browser's screen changed.
-    var onBrowserDisplay: ((BrowserDisplay?, UUID?) -> Void)?
-    /// Main thread: a browser keeps hitching.
-    var onStaleBrowserSource: (() -> Void)?
-    var onBrowserStruggling: ((String, String) -> Void)?
     /// Main thread: the CarPlay car button was tapped (requestUI).
     var onCarUIRequested: (() -> Void)?
     // NetService must be published/stopped on a thread with a run loop (main).
@@ -73,37 +72,16 @@ final class NativeReceiver {
     var onControlConnected: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onProjectionVideoReady: (() -> Void)?
-    var onFirstBrowserVideo: (() -> Void)?
-    private var receivedBrowserVideo = false
-    var onVideoOutputState: ((String) -> Void)?
     var onFailure: (() -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil) {
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
             self.sessionStartUptime = ProcessInfo.processInfo.systemUptime
             self.loggedFirstVideo = false
-            self.videoOutput.onLog = { [weak self] in self?.log($0) }
-            self.videoOutput.onState = { [weak self] in self?.onVideoOutputState?($0) }
-            self.videoOutput.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
             self.displaySize = (configuration.width, configuration.height)
-            self.videoOutput.onTouches = { [weak self] source, points in self?.touches(source: source, points) }
-            self.videoOutput.onControl = { [weak self] in self?.press($0) }
-            self.videoOutput.onDisplay = { [weak self] display, viewerID in
-                DispatchQueue.main.async { self?.onBrowserDisplay?(display, viewerID) }
-            }
-            let browserSourceRun = self.generation
-            self.videoOutput.onStaleBrowserSource = { [weak self] in
-                self?.queue.async { [weak self] in
-                    guard let self, self.generation == browserSourceRun,
-                          !self.sessions.values.contains(where: { $0.media?.hasEventChannel == true }) else { return }
-                    DispatchQueue.main.async { self.onStaleBrowserSource?() }
-                }
-            }
-            self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
             if let target = configuration.zeehoAddress {
                 let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
@@ -121,12 +99,6 @@ final class NativeReceiver {
                         self?.handleZeehoInput(event, generation: token)
                     } : nil,
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
-            }
-            if let port = configuration.videoOutputPort {
-                self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
-                                       width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
-                                       performance: configuration.browserPerformance, showTouches: configuration.showTouches,
-                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio)
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
             catch { self.fail(CWL("AirPlay 身份创建失败：{1}", [String(describing: error.localizedDescription)])); return }
@@ -344,12 +316,10 @@ final class NativeReceiver {
         zeehoConfirmHeld = false
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
-        receivedBrowserVideo = false
-        videoOutput.stop()
         zeeho.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
-        diagnosticCPU = TailingPerformanceDiagnostics.cpuTime()
+        diagnosticCPU = NativeReceiver.cpuTime()
         diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
         diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
         #endif
@@ -443,11 +413,6 @@ final class NativeReceiver {
                                                 audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265,
                                                 verifiedStreams: nil)
                 media.onLog = { [weak self] in self?.log($0) }
-                if configuration.browserAudio {
-                    media.onBrowserAudio = { [weak self] stream, buffer, stamp in
-                        self?.videoOutput.appendAudio(buffer, stream: stream, stamp: stamp)
-                    }
-                }
                 if let nightMode { media.setNightMode(nightMode) }
                 var reportedProjectionVideo = false
                 let projectionVideoReady = onProjectionVideoReady
@@ -469,11 +434,6 @@ final class NativeReceiver {
                         DispatchQueue.main.async { projectionVideoReady() }
                     }
                     if keyframe { self.keyframeArrived() }
-                    self.videoOutput.append(data, codec: codec)
-                    if configuration.videoOutputPort != nil, keyframe, !self.receivedBrowserVideo {
-                        self.receivedBrowserVideo = true
-                        DispatchQueue.main.async { [weak self] in self?.onFirstBrowserVideo?() }
-                    }
                     if configuration.zeehoAddress != nil {
                         self.zeeho.append(data, codec: codec, keyframe: keyframe)
                     }

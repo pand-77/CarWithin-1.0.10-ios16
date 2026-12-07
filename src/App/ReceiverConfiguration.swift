@@ -15,15 +15,10 @@ struct ReceiverConfiguration {
     var videoCodec: VideoCodec = .h264
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
-    var browserAudio = false
     var rightHandDrive = false
-    var videoOutputPort: UInt16?
-    /// HTTPS (WebCodecs) port; nil disables it. Defaults to the HTTP port + 1.
-    var secureVideoOutputPort: UInt16?
     let deviceID: String
     var zeehoAddress: String?
     var zeehoAutomaticAddress = false
-    var zeehoQianjiang = false
     var zeehoHandlebarInput = false
     var zeehoProfile: TailingDisplayProfile = .zeehoAE5i
     var zeehoFrameRate: ZeehoFrameRate = .fps25
@@ -35,8 +30,6 @@ struct ReceiverConfiguration {
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
     /// Where CarPlay draws inside the width×height frame; the rest stays black.
     var viewArea = DisplayViewArea.full
-    var browserPerformance: BrowserPerformance = .auto
-    var showTouches = false
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
@@ -48,41 +41,6 @@ struct ReceiverConfiguration {
     enum Appearance: Int, CaseIterable {
         case system = 0, light = 1, dark = 2
         var title: String { [CWL("跟随系统"), CWL("白天"), CWL("夜间")][rawValue] }
-    }
-
-    struct Resolution { let label: String; let width: Int; let height: Int }
-    /// Offered display sizes, landscape. Index order matches the settings control.
-    static let resolutions = [
-        Resolution(label: "480P", width: 800, height: 480),
-        Resolution(label: "720P", width: 1280, height: 720),
-        Resolution(label: "1080P", width: 1920, height: 1080),
-        Resolution(label: "2K", width: 2560, height: 1440),
-        Resolution(label: "4K", width: 3840, height: 2160)
-    ]
-    static let defaultResolutionIndex = 1
-
-    struct AspectRatio {
-        let width: Int
-        let height: Int
-        var title: String { "\(width):\(height)" }
-    }
-    static let aspectRatios = [
-        AspectRatio(width: 16, height: 9), .init(width: 16, height: 10),
-        .init(width: 4, height: 3), .init(width: 3, height: 2), .init(width: 1, height: 1),
-        .init(width: 21, height: 9), .init(width: 32, height: 9),
-        .init(width: 3, height: 1), .init(width: 4, height: 1),
-        .init(width: 3, height: 4), .init(width: 9, height: 16), .init(width: 9, height: 19),
-        .init(width: 9, height: 20), .init(width: 1, height: 3), .init(width: 1, height: 4)
-    ]
-
-    /// Treat the resolution tier as a pixel budget. Align both edges for video encoding.
-    static func fixedDisplaySize(area: Int, ratio: AspectRatio, maxWidth: Int, maxHeight: Int) -> (Int, Int) {
-        let aspect = min(max(Double(ratio.width) / Double(ratio.height), 320 / Double(maxHeight)),
-                         Double(maxWidth) / 320)
-        let height = max(320, 320 / aspect, min(Double(maxHeight), Double(maxWidth) / aspect,
-                                               (Double(area) / aspect).squareRoot()))
-        return (min(maxWidth, max(320, Int(height * aspect / 2) * 2)),
-                min(maxHeight, max(320, Int(height / 2) * 2)))
     }
 
     static func wifiIPv4Address() -> String? {
