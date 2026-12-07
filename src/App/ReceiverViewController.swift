@@ -711,21 +711,34 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(runStatusBar, at: 6)
         stack.insertArrangedSubview(startupHint, at: 7)
         videoActions.addArrangedSubview(fullscreenButton)
-        videoActions.addArrangedSubview(pictureInPictureButton)
-        videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
-        fullscreenButton.configuration = .gray()
-        fullscreenButton.setTitle(CWL("全屏显示"), for: .normal)
-        fullscreenButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+        videoActions.axis = .horizontal; videoActions.distribution = .fill; videoActions.spacing = 10
+        var fullscreenConfig = UIButton.Configuration.filled()
+        fullscreenConfig.title = CWL("全屏显示")
+        fullscreenConfig.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right")
+        fullscreenConfig.imagePadding = 8
+        fullscreenConfig.baseBackgroundColor = Self.pandaBrandBlue
+        fullscreenConfig.baseForegroundColor = .white
+        fullscreenConfig.cornerStyle = .medium
+        fullscreenConfig.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: 20, bottom: 15, trailing: 20)
+        fullscreenConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming; out.font = .systemFont(ofSize: 17, weight: .semibold); return out
+        }
+        fullscreenButton.configuration = fullscreenConfig
         fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
-        pictureInPictureButton.configuration = .bordered()
-        pictureInPictureButton.setTitle(CWL("画中画"), for: .normal)
-        pictureInPictureButton.setImage(UIImage(systemName: "pip.enter"), for: .normal)
+        var pipConfig = UIButton.Configuration.plain()
+        pipConfig.image = UIImage(systemName: "pip.enter")
+        pipConfig.baseForegroundColor = Self.pandaBrandBlue
+        pipConfig.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.12)
+        pipConfig.cornerStyle = .capsule
+        pictureInPictureButton.configuration = pipConfig
+        pictureInPictureButton.accessibilityLabel = CWL("画中画")
         pictureInPictureButton.addTarget(self, action: #selector(startPictureInPicture), for: .touchUpInside)
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
         stack.insertArrangedSubview(videoActions, at: 8)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
+        controlBar.addArrangedSubview(pictureInPictureButton)
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
         stack.insertArrangedSubview(controlBar, at: 9)
@@ -1030,14 +1043,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.setNightMode(night)
     }
     private func makeControlButton(_ control: CarPlayControl) -> UIButton {
-        var configuration = UIButton.Configuration.tinted()
+        var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: control.symbol)
+        configuration.baseForegroundColor = Self.pandaBrandBlue
+        configuration.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.12)
         configuration.cornerStyle = .capsule
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self?.receiver.press(control)
         })
+        button.heightAnchor.constraint(equalTo: button.widthAnchor).isActive = true
         button.accessibilityLabel = control.title
         button.showsLargeContentViewer = true; button.largeContentTitle = control.title
         return button
