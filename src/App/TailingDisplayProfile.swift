@@ -107,75 +107,25 @@ struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
 }
 
 enum TailingDisplayProfile: Equatable, Sendable {
-    case tailing43
-    case zeeho62
-    case zeehoSEPlus
-    case zeehoAE2
-    /// 2026 款极核 AE4i Pro+ 这类新一代 6.2 寸仪表：面板像素 2048×968
-    /// （1024×484 的 2 倍），媒体配置阶段就上报这个尺寸。
-    case zeehoAE4i
     /// 熊猫 MINI 车机（HUName EC-GJ-6858，亿连/YL 家族）：媒体身份握手时上报面板 1024×500，
     /// 官方 App 实发 1024×496。画布取 1024×496：源与编码输出等值，不缩放、四周不留黑边。
     case zeehoAE5i
 
-    var isZeeho: Bool { self != .tailing43 }
+    var isZeeho: Bool { true }
 
     /// CarPlay starts producing frames before the instrument reports its media dimensions.
-    var preferredSize: InstrumentFrameSize {
-        switch self {
-        case .tailing43: return InstrumentFrameSize(width: 480, height: 272)
-        case .zeeho62, .zeehoAE2: return InstrumentFrameSize(width: 1024, height: 480)
-        case .zeehoSEPlus: return InstrumentFrameSize(width: 800, height: 480)
-        // 按面板像素向 CarPlay 请求画面，缩放时才能一比一，不白白放大 2 倍。
-        case .zeehoAE4i: return InstrumentFrameSize(width: 2048, height: 968)
-        // CarPlay 会在车机上报尺寸之前就起画面，这里直接给车机面板的宽高，
-        // 免得先按 600 起、再缩进面板时缩出黑边。
-        case .zeehoAE5i: return InstrumentFrameSize(width: 1024, height: 496)
-        }
-    }
+    var preferredSize: InstrumentFrameSize { InstrumentFrameSize(width: 1024, height: 496) }
 
-    /// 编码码率随仪表输出像素数放大。旧款 6.2 寸 1024×480 用 2.5 Mbit/s 实测可用，
-    /// 2048×968 的像素数是它的 4 倍；再留一点余量给文字边缘，取 6 倍。
-    var bitrateScale: Double {
-        switch self {
-        case .zeehoAE4i: return 6
-        case .zeehoAE5i: return 1.5
-        default: return 1
-        }
-    }
+    /// 编码码率随仪表输出像素数放大。
+    var bitrateScale: Double { 1.5 }
 
     /// 2 倍屏上的文字边缘对量化很敏感，编码时优先画质而不是编码速度。
-    var prioritizesEncodingQuality: Bool { self == .zeehoAE4i }
+    var prioritizesEncodingQuality: Bool { false }
 
     func outputSize(for reported: InstrumentFrameSize) -> InstrumentFrameSize? {
-        switch self {
-        case .tailing43:
-            return reported == preferredSize ? preferredSize : nil
-        case .zeeho62:
-            guard reported.width == 1024, [480, 484, 488].contains(reported.height) else { return nil }
-            return reported.height == 484 ? reported : preferredSize
-        case .zeehoAE2:
-            guard (240...1920).contains(reported.width), (240...1080).contains(reported.height) else { return nil }
-            return InstrumentFrameSize(width: reported.width & ~1, height: reported.height & ~1)
-        case .zeehoSEPlus:
-            // Use the PXC media dimensions verbatim. Bound pixel-buffer allocations and
-            // require even dimensions for the encoder's 4:2:0 chroma format.
-            guard (2...1920).contains(reported.width), (2...1080).contains(reported.height),
-                  reported.width >= reported.height, reported.width.isMultiple(of: 2),
-                  reported.height.isMultiple(of: 2) else { return nil }
-            return reported
-        case .zeehoAE4i:
-            // 仪表上报的多半就是它自己解码缓冲区的尺寸：2048×968 是 1024×484 面板的
-            // 2 倍上报，AE5i Pro 上报 1024×600。按上报尺寸原样编码。
-            guard (1024...2048).contains(reported.width), (480...1080).contains(reported.height),
-                  reported.width >= reported.height, reported.width.isMultiple(of: 2),
-                  reported.height.isMultiple(of: 2) else { return nil }
-            return reported
-        case .zeehoAE5i:
-            // 车机面板报 1024×500，官方 App 实际发的是 1024×496。
-            // 两个都认，但一律输出 1024×496，保证 CarPlay 源与编码输出等值。
-            guard reported.width == 1024, [496, 500].contains(reported.height) else { return nil }
-            return preferredSize
-        }
+        // 车机面板报 1024×500，官方 App 实际发的是 1024×496。
+        // 两个都认，但一律输出 1024×496，保证 CarPlay 源与编码输出等值。
+        guard reported.width == 1024, [496, 500].contains(reported.height) else { return nil }
+        return preferredSize
     }
 }

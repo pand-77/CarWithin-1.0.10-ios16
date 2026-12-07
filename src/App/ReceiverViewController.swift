@@ -62,7 +62,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }()
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
-        if outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
+        if outputMode.usesInstrumentWiFi { return .phone }
         if selectedSoundOutput == .carWithin && !receivesAudioFromAnotherDevice { return .phone }
         if selectedSoundOutput == .browser && !videoOutputSwitch.isOn { return .phone }
         return selectedSoundOutput
@@ -122,8 +122,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var restartingAutomatically = false
     private var pendingRestartReason: String?
     private enum BrowserBackgroundRecovery { case ready, awaitingVideo, timedOut }
-    private var instrumentSourceRecovery: NativeReceiver.ReconnectingInstrument?
-    private var instrumentRecoveryDeferred = false
     private var browserBackgroundRecovery: BrowserBackgroundRecovery = .ready
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
@@ -139,20 +137,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoCardStatus = UILabel()
     private let zeehoStatus = StatusLabel()
     private let zeehoAddressField = UITextField()
-    private let zeehoSEPlusAddressField = UITextField()
-    private let zeehoSEPlusAutomaticSwitch = UISwitch()
-    private let zeeho62AutomaticSwitch = UISwitch()
     /// 熊猫 MINI：车机地址固定，默认直连 192.168.0.1，不扫网段；
     /// 关掉后回到自动查找，本机 Wi-Fi 下自测时用。
     private let pandaFixedIPSwitch = UISwitch()
-    private let zeehoSEPlusFrameRateControl = ChoiceMenu(items: ZeehoFrameRate.allCases.map(\.title))
-    private let zeehoSEPlusCanvasControl = ChoiceMenu(items: ZeehoCanvas.allCases.map(\.title))
-    private let zeehoSEPlusVideoModeControl = ChoiceMenu(items: ZeehoVideoMode.allCases.map(\.title))
-    /// AE4i Pro+ 单独可调：帧率、码率、H.264 档位。
-    private let zeehoAE4iFrameRateControl = ChoiceMenu(items: ZeehoFrameRate.allCases.map(\.title))
-    private let zeehoAE4iBitrateControl = ChoiceMenu(items: ZeehoBitrate.allCases.map(\.title))
     private let pandaBitrateControl = ChoiceMenu(items: ZeehoBitrate.allCases.map(\.title))
-    private let zeehoAE4iEncodeProfileControl = ChoiceMenu(items: ZeehoEncodeProfile.allCases.map(\.title))
     private let audioRoutePicker: AVRoutePickerView = {
         let picker = AVRoutePickerView()
         picker.prioritizesVideoDevices = false
@@ -160,14 +148,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         picker.heightAnchor.constraint(equalToConstant: 36).isActive = true
         return picker
     }()
-    private var selectedZeehoCanvas: ZeehoCanvas {
-        ZeehoCanvas(rawValue: zeehoSEPlusCanvasControl.selectedSegmentIndex) ?? .wide
-    }
-    private var selectedZeehoVideoMode: ZeehoVideoMode {
-        guard outputMode == .zeehoSEPlus else { return .transcode }
-        let mode = ZeehoVideoMode(rawValue: zeehoSEPlusVideoModeControl.selectedSegmentIndex) ?? .transcode
-        return mode.effective(for: selectedZeehoFrameRate)
-    }
     private var audioRouteDescription: String {
         AVAudioSession.sharedInstance().currentRoute.outputs.map { port -> String in
             switch port.portType {
@@ -179,44 +159,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }.joined(separator: "、")
     }
-    private var selectedZeehoFrameRate: ZeehoFrameRate {
-        if outputMode == .zeehoAE4i || outputMode == .zeehoAE6 { return selectedZeehoAE4iFrameRate }
-        // 熊猫 MINI 是车机，CarPlay 有地图滚动和动画，25 会顿；这一档提到 30，
-        // 码率随 ZeehoFrameRate.bitrate 自动变成 2.5 Mbps × 30 / 25 = 3 Mbps。
-        if outputMode == .zeehoAE5i { return .fps30 }
-        guard outputMode == .zeehoSEPlus else { return .fps25 }
-        let rates = ZeehoFrameRate.allCases
-        let index = max(0, min(zeehoSEPlusFrameRateControl.selectedSegmentIndex, rates.count - 1))
-        return rates[index]
-    }
-    private var selectedZeehoAE4iFrameRate: ZeehoFrameRate {
-        let rates = ZeehoFrameRate.allCases
-        let index = max(0, min(zeehoAE4iFrameRateControl.selectedSegmentIndex, rates.count - 1))
-        return rates[index]
-    }
-    private var selectedZeehoAE4iBitrate: ZeehoBitrate {
-        let options = ZeehoBitrate.allCases
-        let index = max(0, min(zeehoAE4iBitrateControl.selectedSegmentIndex, options.count - 1))
-        return options[index]
-    }
+    /// 熊猫 MINI 是车机，CarPlay 有地图滚动和动画，25 会顿；这一档提到 30，
+    /// 码率随 ZeehoFrameRate.bitrate 自动变成 2.5 Mbps × 30 / 25 = 3 Mbps。
+    private var selectedZeehoFrameRate: ZeehoFrameRate { .fps30 }
     private var selectedPandaBitrate: ZeehoBitrate {
         let options = ZeehoBitrate.allCases
         let index = max(0, min(pandaBitrateControl.selectedSegmentIndex, options.count - 1))
         return options[index]
     }
-    private var selectedZeehoAE4iEncodeProfile: ZeehoEncodeProfile {
-        let options = ZeehoEncodeProfile.allCases
-        let index = max(0, min(zeehoAE4iEncodeProfileControl.selectedSegmentIndex, options.count - 1))
-        return options[index]
-    }
-    private var usesAutomaticZeehoAddress: Bool {
-        if outputMode == .zeehoSEPlus { return zeehoSEPlusAutomaticSwitch.isOn }
-        if outputMode == .zeehoAE5i { return !pandaFixedIPSwitch.isOn }
-        return (outputMode == .zeeho || outputMode == .zeehoAE4i || outputMode == .zeehoAE6) && zeeho62AutomaticSwitch.isOn
-    }
-    private var activeZeehoAddressField: UITextField {
-        return outputMode == .zeehoSEPlus ? zeehoSEPlusAddressField : zeehoAddressField
-    }
+    private var usesAutomaticZeehoAddress: Bool { !pandaFixedIPSwitch.isOn }
     private func updateZeehoStatus(_ message: String) {
         zeehoStatus.text = message
         zeehoCardStatus.text = message
@@ -228,17 +179,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var instrumentAutoStartSuppressed: String?
     private var instrumentAutoStartGeneration = UUID()
 
-    private let tailingCard = UIStackView()
-    private let tailingCardStatus = UILabel()
-    private let tailingAddressField = UITextField()
-    private let tailingStatus = StatusLabel()
-    private func updateTailingStatus(_ message: String) {
-        tailingStatus.text = message; tailingCardStatus.text = message
-    }
-    private let airPlayCard = UIStackView()
-    private let airPlayCardStatus = UILabel()
-    private let airPlayRoutePicker = AVRoutePickerView()
-    private let airPlayRetryButton = UIButton(type: .system)
     private let browserURLLabel = UILabel()
     private let browserViewersLabel = UILabel()
     private let browserCopyButton = UIButton(type: .system)
@@ -296,12 +236,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. 历史编号保留，避免已存设置错位。
-        case browser = 0, airPlay = 2, tailing = 3
-        case zeeho = 5, zeehoSEPlus = 8, zeehoAE2 = 9
-        case zeehoAE4i = 26
+        case browser = 0
         case zeehoAE5i = 34
-        case zeehoAE6 = 51
-        case pandaProbe = 54
         // Display order is independent of the persisted raw values above.
         static let menuOrder: [Self] = [.zeehoAE5i, .browser]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self) ?? 0 }
@@ -309,63 +245,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var title: String {
             switch self {
             case .browser: return CWL("浏览器")
-            case .airPlay: return "AirPlay"
-            case .tailing: return CWL("台铃 4.3 寸")
-            case .pandaProbe: return CWL("熊猫 MINI（探针）")
-            case .zeehoAE4i: return CWL("极核 AE4i Pro+ 6.2 寸")
-            case .zeehoAE6: return CWL("极核 AE6 Pro 6.2 寸")
             case .zeehoAE5i: return "熊猫"
-            case .zeeho: return CWL("极核 AE4 MAX2+ 6.2 寸")
-            case .zeehoSEPlus: return CWL("极核 SE+ 5/5.5 寸")
-            case .zeehoAE2: return CWL("极核 AE2 Pro 5 寸")
             }
         }
         var zeehoProfile: TailingDisplayProfile? {
-            switch self {
-            case .zeeho: return .zeeho62
-            case .zeehoAE4i: return .zeehoAE4i
-            case .zeehoAE6: return .zeehoAE4i
-            case .zeehoAE5i: return .zeehoAE5i
-            case .zeehoAE2: return .zeehoAE2
-            case .zeehoSEPlus: return .zeehoSEPlus
-            default: return nil
-            }
+            self == .zeehoAE5i ? .zeehoAE5i : nil
         }
-        var usesInstrumentWiFi: Bool { self == .tailing || self == .pandaProbe || zeehoProfile != nil }
-    }
-    private var airPlayStreamID: UUID?
-    private var airPlayStreamURL: URL?
-    private var airPlayPlayer: AVPlayer?
-    private var airPlayRouteObservation: NSKeyValueObservation?
-    private var airPlayItemObservation: NSKeyValueObservation?
-    private var airPlayHealthTimer: Timer?
-    private var airPlayLastVideoAt: TimeInterval?
-    private var airPlayWaitingSince: TimeInterval?
-    private var airPlaySourceWasStale = false
-    private var airPlayTimeObservation: NSKeyValueObservation?
-    #if DEBUG
-    private var airPlayDiagnostic = ""
-    #endif
-    private static let lastAirPlayDeviceKey = "lastAirPlayDeviceName"
-    private var airPlayReady = false
-    private let airPlayStatus = StatusLabel()
-    private func updateAirPlayStatus(_ message: String) {
-        airPlayStatus.text = message
-        airPlayCardStatus.text = message
-        airPlayRoutePicker.isUserInteractionEnabled = airPlayReady
-        airPlayRoutePicker.alpha = airPlayReady ? 1 : 0.45
-        if airPlayReady {
-            airPlayRoutePicker.accessibilityTraits.remove(.notEnabled)
-        } else {
-            airPlayRoutePicker.accessibilityTraits.insert(.notEnabled)
-        }
+        var usesInstrumentWiFi: Bool { zeehoProfile != nil }
     }
     private var outputMode: HeadUnitOutput {
         let index = headUnitOutput.selectedSegmentIndex
         return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .browser
     }
     /// 仪表自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
-    private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i || outputMode == .zeehoAE5i || outputMode == .zeehoAE6 }
+    private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoAE5i }
     // 熊猫 MINI（本机 CarPlay）：不再强制 audioEnabled。
     // 「由 iPhone 输出」= 不向 iPhone 声明音频，CarPlay 的声音留在系统里按路由走（车机蓝牙 A2DP）。
     // 一旦声明，声音会被拉进 CarAudio 虚拟回环，交给本机解码，实测每包 OSStatus -50，等于无声。
@@ -550,7 +443,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let pages: [String: () -> UIViewController] = [
                 "display": displayPage, "screens": screensPage, "wifi": wifiPage, "presets": presetsPage,
                 "vehicle": vehiclePage, "sound": soundPage, "output": headUnitPage,
-                "tailing": { [unowned self] in self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.tailing.menuIndex; self.refreshVideoOutputSummary(); return self.headUnitPage() },
                 "web": headUnitPage, "log": logPage, "lab": diagnosticsPage, "about": aboutPage,
                 "usage": usagePage, "updates": aboutPage, "https": httpsSettingsPage
                 ]
@@ -885,33 +777,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.browserBackgroundRecovery = .ready
             self.log(CWL("浏览器回连后已恢复 CarPlay 视频源"))
         }
-        receiver.onFirstInstrumentVideo = { [weak self] in
-            guard let self, self.running, let instrument = self.instrumentSourceRecovery else { return }
-            self.instrumentSourceRecovery = nil
-            self.instrumentRecoveryDeferred = false
-            self.log("\(instrument.name)回连后已恢复 CarPlay 视频源")
-        }
-        receiver.onStaleInstrumentSource = { [weak self] instrument in
-            guard let self, self.running, self.instrumentSourceRecovery == nil else { return }
-            switch instrument {
-            case .zeeho62:
-                guard self.outputMode == .zeeho else { return }
-            }
-            let reason = "\(instrument.name)仪表已回连，正在恢复 CarPlay 视频源"
-            if UIApplication.shared.applicationState == .active || self.keepAlive.isRunning {
-                self.instrumentSourceRecovery = instrument
-                self.restartCarPlay(reason: reason, preservingBackgroundAudio: self.keepAlive.isRunning, recoveringInstrument: instrument)
-            } else if false {
-                self.requestRestart(reason: reason)
-            } else {
-                self.instrumentSourceRecovery = instrument
-                self.instrumentRecoveryDeferred = true
-                self.log("\(instrument.name)回连后等待 App 回到前台恢复画面")
-            }
-        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
-            if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
             // Nothing local is visible in the background without PiP: save the decoding work.
             // The browser output is fed before this callback and keeps running.
             if (self.pausesLocalPreviewWhenInactive && UIApplication.shared.applicationState != .active)
@@ -940,7 +807,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
         handlebarBluetooth.onControl = { [weak self] control in
-            guard let self, self.running, self.outputMode != .zeehoAE6 else { return }
+            guard let self, self.running else { return }
             self.log(CWL("蓝牙车把按键") + " → " + control.title)
             if control == .siri { self.handlebarBluetooth.siriRequested() }
             self.receiver.press(control)
@@ -962,10 +829,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running, self.outputMode.zeehoProfile != nil else { return }
             self.updateZeehoStatus(message)
         }
-        receiver.onTailingState = { [weak self] message in
-            guard let self, self.running, self.outputMode == .tailing else { return }
-            self.updateTailingStatus(message)
-        }
         receiver.onBrowserDisplay = { [weak self] display, viewerID in self?.browserReportedDisplay(display, viewerID: viewerID) }
         receiver.onStaleBrowserSource = { [weak self] in
             guard let self, self.running, self.outputMode == .browser else { return }
@@ -984,15 +847,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log(CWL("在 CarPlay 中点按了 CarWithin 车辆按钮"))
             self.hideFullscreen(); self.revealSettings()
         }
-        receiver.onAirPlayReady = { [weak self] id in
-            guard let self, self.airPlayStreamID == id else { return }
-            self.airPlayReady = true
-            self.startAirPlayTransport()
-        }
         receiver.onVideoOutputState = { [weak self] message in
             self?.portStatus.text = message
             self?.browserViewersLabel.text = message
-            if let self, self.outputMode == .airPlay, self.running, !self.airPlayReady { self.updateAirPlayStatus(message) }
         }
         pictureInPicture.onLog = { [weak self] in self?.log($0) }
         pictureInPicture.onFailure = { [weak self] in
@@ -1080,8 +937,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(willTerminate),
             name: Notification.Name("TDSCarKit.willTerminate"), object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(airPlayAudioRouteChanged),
-            name: AVAudioSession.routeChangeNotification, object: nil)
     }
     deinit {
         instrumentAutoStartTimer?.invalidate()
@@ -1148,25 +1003,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     /// Size, frame rate and codec for the next session from the settings, the known head-unit
     /// screen and any lighter level chosen by CWL("自动重启").
-    private func zeehoSourceSize(for profile: TailingDisplayProfile) -> InstrumentFrameSize {
-        return profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize
-    }
-
     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
-        if outputMode == .pandaProbe {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: 1024, height: 496, fps: 30, codec: .h264, iconWidthMM: icon)
-        }
         if let profile = outputMode.zeehoProfile {
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            let size = zeehoSourceSize(for: profile)
+            let size = profile.preferredSize
             return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
                                codec: .h264, iconWidthMM: icon)
-        }
-        if outputMode == .tailing {
-            // CarPlay requires at least 320 per side; render 2× the instrument then downsample.
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: 960, height: 544, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         let cap = selectedResolution()
         let portrait = UIDevice.current.userInterfaceIdiom == .pad && orientationControl.selectedSegmentIndex == 1
@@ -1281,10 +1123,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func saveBrowserPorts() {
         guard !running, let browserPort else { return }
         let defaults = UserDefaults.standard
-        if outputMode == .airPlay {
-            defaults.set(Int(browserPort), forKey: "videoOutputPort")
-            return
-        }
         guard browserPortError == nil else { return }
         defaults.set(Int(browserPort), forKey: "videoOutputPort")
         if secureVideoOutputPortField.text?.isEmpty == false, let secureBrowserPort {
@@ -1386,23 +1224,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
-        if outputMode == .airPlay {
-            videoOutputPortField.isEnabled = !running
-            if !running {
-                updateAirPlayStatus(browserPort == nil ? CWL("播放端口请输入 1–65535。") : CWL("等待启动 CarPlay。"))
-            }
-        }
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
         portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
         zeehoCard.isHidden = !showsLocalOutput || outputMode.zeehoProfile == nil
         if !running {
-            let address = usesAutomaticZeehoAddress ? "自动查找仪表 IP" : "仪表 IP：\(activeZeehoAddressField.text ?? "192.168.0.1")"
+            let address = usesAutomaticZeehoAddress ? "自动查找车机 IP" : "车机 IP：\(zeehoAddressField.text ?? "192.168.0.1")"
             updateZeehoStatus("等待启动 CarPlay · \(address)")
         }
-        tailingCard.isHidden = !showsLocalOutput || outputMode != .tailing
-        if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
-        airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
         browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
         guard outputMode == .browser, videoOutputSwitch.isOn else { return }
         refreshBrowserAddressLabels()
@@ -1453,19 +1282,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
-        if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
             // 熊猫 MINI 要反控触屏：这个开关不开，onInput 为 nil，
             // 触摸即使解析成功也会被静默丢掉（日志里只剩 0x20 原文）。
-            config.zeehoHandlebarInput = outputMode == .zeehoAE6 || outputMode == .zeehoAE5i
+            config.zeehoHandlebarInput = true
             config.zeehoProfile = profile
             config.zeehoFrameRate = selectedZeehoFrameRate
-            config.zeehoVideoMode = selectedZeehoVideoMode
-            config.zeehoBitrate = (outputMode == .zeehoAE4i || outputMode == .zeehoAE6) ? selectedZeehoAE4iBitrate
-                : (outputMode == .zeehoAE5i ? selectedPandaBitrate : .auto)
-            config.zeehoEncodeProfile = (outputMode == .zeehoAE4i || outputMode == .zeehoAE6) ? selectedZeehoAE4iEncodeProfile : .baseline
+            config.zeehoVideoMode = .transcode
+            config.zeehoBitrate = selectedPandaBitrate
+            config.zeehoEncodeProfile = .baseline
             config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
-            let typedZeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedZeehoAddress = (zeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if outputMode == .zeehoAE5i {
                 // 固定 IP：空着就用熊猫车机的网关地址；关掉开关则留空，回到自动查找。
                 config.zeehoAddress = usesAutomaticZeehoAddress
@@ -1489,11 +1316,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                 model: UIDevice.current.model, systemVersion: UIDevice.current.systemVersion,
                 width: Int(screen.bounds.width * screen.scale), height: Int(screen.bounds.height * screen.scale), rotation: rotation)
-        }
-        config.pandaProbe = outputMode == .pandaProbe
-        if outputMode == .tailing {
-            config.tailingAddress = (tailingAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
         }
     }
     @objc private func toggleSettings() { revealSettings() }
@@ -1818,13 +1640,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             outputPort = browserPort
             httpsPort = secureBrowserPort
-        } else if outputMode == .airPlay {
-            guard let browserPort else {
-                revealSettings(output: true)
-                return
-            }
-            outputPort = browserPort
-            httpsPort = nil
         } else {
             outputPort = nil
             httpsPort = nil
@@ -1870,7 +1685,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !restartingAutomatically {
                 autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
                 browserBackgroundRecovery = .ready
-                instrumentSourceRecovery = nil
             }
             configureDisplay(&config)
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
@@ -1910,7 +1724,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.controlBrowser.start()
                 self.sameDevice.start(configuration: live, identity: identity)
             }
-            prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
             beginVehicleProjection()
             watchStartupAddress(address)
@@ -1944,7 +1757,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.statusLabel.text = CWL("正在等待 iPhone 连接")
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
-        prepareExternalOutput(configuration: config)
         receiver.start(configuration: config, identity: identity)
         beginVehicleProjection()
     }
@@ -2055,25 +1867,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask = nil
         waitingForNetwork = false
         clearStartupHint()
-        airPlayReady = false
-        airPlayItemObservation = nil
-        airPlayRouteObservation = nil
-        airPlayTimeObservation = nil
-        airPlayHealthTimer?.invalidate(); airPlayHealthTimer = nil
-        airPlayLastVideoAt = nil; airPlayWaitingSince = nil
-        airPlaySourceWasStale = false
-        airPlayPlayer?.pause()
-        airPlayPlayer?.replaceCurrentItem(with: nil)
-        airPlayPlayer?.allowsExternalPlayback = false
-        airPlayPlayer = nil
-        airPlayStreamID = nil; airPlayStreamURL = nil
-        airPlayRetryButton.isHidden = true
-        updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         running = false
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-        instrumentRecoveryDeferred = false
         pictureInPicture.stop { [weak self] in
             guard let self, !self.running else { return }
             if !preservingBackgroundAudio { self.keepAlive.stop() }
@@ -2120,13 +1917,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var isZeehoAutoStartOutput: Bool {
         outputMode.zeehoProfile != nil
     }
-    private var supportsInstrumentAutoStart: Bool {
-        isZeehoAutoStartOutput || outputMode == .tailing
-    }
+    private var supportsInstrumentAutoStart: Bool { isZeehoAutoStartOutput }
     private func instrumentAutoStartEndpoint() -> (local: String, targets: [String], key: String)? {
         guard supportsInstrumentAutoStart,
               let local = ReceiverConfiguration.wifiIPv4Address() else { return nil }
-        let field = outputMode == .tailing ? tailingAddressField : activeZeehoAddressField
+        let field = zeehoAddressField
         let typed = field.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let targets: [String]
         if isZeehoAutoStartOutput && usesAutomaticZeehoAddress {
@@ -2237,17 +2032,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         transportProbeButton.isEnabled = value
         headUnitOutput.isEnabled = value
         zeehoAddressField.isEnabled = value
-        zeehoSEPlusAddressField.isEnabled = value
-        zeehoSEPlusAutomaticSwitch.isEnabled = value
-        zeeho62AutomaticSwitch.isEnabled = value
         pandaFixedIPSwitch.isEnabled = value
-        zeehoSEPlusFrameRateControl.isEnabled = value
-        zeehoSEPlusCanvasControl.isEnabled = value
-        zeehoSEPlusVideoModeControl.isEnabled = value
-        zeehoAE4iFrameRateControl.isEnabled = value
-        zeehoAE4iBitrateControl.isEnabled = value
-        zeehoAE4iEncodeProfileControl.isEnabled = value
-        tailingAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
         guard running else { return }
@@ -2276,10 +2061,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.contentDidChange()
         pictureInPicture.sourceMayBeReady()
         if running, keepAliveSwitch.isOn { keepAlive.start() }
-        if instrumentRecoveryDeferred, let instrument = instrumentSourceRecovery {
-            instrumentRecoveryDeferred = false
-            restartCarPlay(reason: "\(instrument.name)仪表已回连，正在恢复 CarPlay 视频源", recoveringInstrument: instrument)
-        } else if let reason = pendingRestartReason {
+        if let reason = pendingRestartReason {
             pendingRestartReason = nil
             restartCarPlay(reason: reason, forPerformance: true)
         } else {
@@ -2295,10 +2077,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func updatePictureInPicturePolicy() {
-        if outputMode == .zeehoSEPlus {
-            pictureInPicture.setAutomatic(false)
-            return
-        }
         let timing = pictureInPictureTiming.selectedSegmentIndex
         pictureInPicture.setAutomatic(running && displayedVideo && timing != 0)
         guard running, displayedVideo, timing == 2, !didRequestImmediatePiP,
@@ -2355,7 +2133,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
-    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil) {
+    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
@@ -2370,11 +2148,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
              preservingProjectionActivity: true)
         let restartID = UUID()
         localStartupID = restartID
-        if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
+        if preservingBackgroundAudio { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
-            if (preservingBackgroundAudio || recoveringInstrument != nil), self.outputMode != recoveryOutput {
+            if preservingBackgroundAudio, self.outputMode != recoveryOutput {
                 self.keepAlive.stop()
                 self.endProjectionActivity()
                 return
@@ -2385,18 +2163,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.toggleReceiver()
             self.restartingAutomatically = false
             if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
-            guard preservingBackgroundAudio || recoveringInstrument != nil else { return }
+            guard preservingBackgroundAudio else { return }
             guard self.running, let attemptID = self.localStartupID, attemptID != restartID else {
                 if !self.waitingForNetwork { self.keepAlive.stop() }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
                 guard let self, self.running, self.localStartupID == attemptID else { return }
-                if let recoveringInstrument {
-                    guard self.instrumentSourceRecovery == recoveringInstrument else { return }
-                    self.log("\(recoveringInstrument.name)回连重启后仍未收到 CarPlay 新画面")
-                    return
-                }
                 guard self.browserBackgroundRecovery == .awaitingVideo else { return }
                 self.browserBackgroundRecovery = .timedOut
                 self.requestRestart(reason: CWL("浏览器后台恢复未收到画面"))
@@ -2549,40 +2322,16 @@ extension ReceiverViewController {
         // Retired output IDs stay reserved so existing preferences cannot select a different vehicle.
         headUnitOutput.selectedSegmentIndex = HeadUnitOutput.menuOrder.firstIndex(of: restoredOutput) ?? HeadUnitOutput.zeehoAE5i.menuIndex
         headUnitOutput.addTarget(self, action: #selector(headUnitOutputChanged), for: .valueChanged)
-        for (field, key) in [(zeehoAddressField, "zeehoAddress"), (zeehoSEPlusAddressField, "zeehoSEPlusAddress")] {
+        for (field, key) in [(zeehoAddressField, "zeehoAddress")] {
             field.text = defaults.string(forKey: key) ?? "192.168.0.1"
             field.keyboardType = .decimalPad
             field.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         }
-        zeehoSEPlusAutomaticSwitch.isOn = defaults.object(forKey: "zeehoSEPlusAutomaticAddress") as? Bool ?? true
-        zeehoSEPlusAutomaticSwitch.addTarget(self, action: #selector(zeehoAutomaticAddressChanged), for: .valueChanged)
-        zeeho62AutomaticSwitch.isOn = defaults.object(forKey: "zeeho62AutomaticAddress") as? Bool ?? true
-        zeeho62AutomaticSwitch.addTarget(self, action: #selector(zeehoAutomaticAddressChanged), for: .valueChanged)
         pandaFixedIPSwitch.isOn = defaults.object(forKey: "pandaFixedIP") as? Bool ?? true
         pandaFixedIPSwitch.addTarget(self, action: #selector(pandaFixedIPChanged), for: .valueChanged)
-        let savedZeehoFrameRate = ZeehoFrameRate(rawValue: defaults.integer(forKey: "zeehoSEPlusFrameRate")) ?? .fps30
-        zeehoSEPlusFrameRateControl.selectedSegmentIndex = ZeehoFrameRate.allCases.firstIndex(of: savedZeehoFrameRate) ?? 1
-        zeehoSEPlusFrameRateControl.addTarget(self, action: #selector(zeehoFrameRateChanged), for: .valueChanged)
-        zeehoSEPlusCanvasControl.selectedSegmentIndex = (ZeehoCanvas(rawValue: defaults.integer(forKey: "zeehoSEPlusCanvas")) ?? .wide).rawValue
-        zeehoSEPlusCanvasControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
-        zeehoSEPlusVideoModeControl.selectedSegmentIndex = (ZeehoVideoMode(rawValue: defaults.integer(forKey: "zeehoSEPlusVideoMode")) ?? .transcode).rawValue
-        let savedAE4iFrameRate = ZeehoFrameRate(rawValue: defaults.integer(forKey: "zeehoAE4iFrameRate")) ?? .fps25
-        zeehoAE4iFrameRateControl.selectedSegmentIndex = ZeehoFrameRate.allCases.firstIndex(of: savedAE4iFrameRate) ?? 0
-        zeehoAE4iFrameRateControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
-        let savedAE4iBitrate = ZeehoBitrate(rawValue: defaults.integer(forKey: "zeehoAE4iBitrate")) ?? .auto
-        zeehoAE4iBitrateControl.selectedSegmentIndex = ZeehoBitrate.allCases.firstIndex(of: savedAE4iBitrate) ?? 0
-        zeehoAE4iBitrateControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
         let savedPandaBitrate = ZeehoBitrate(rawValue: defaults.integer(forKey: "pandaBitrate")) ?? .auto
         pandaBitrateControl.selectedSegmentIndex = ZeehoBitrate.allCases.firstIndex(of: savedPandaBitrate) ?? 0
         pandaBitrateControl.addTarget(self, action: #selector(pandaQualityChanged), for: .valueChanged)
-        let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
-        zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
-        zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
-        zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
-        tailingAddressField.text = defaults.string(forKey: "tailingAddress") ?? "192.168.1.1"
-        tailingAddressField.keyboardType = .decimalPad
-        tailingAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-        updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
@@ -2601,7 +2350,7 @@ extension ReceiverViewController {
         }
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, tailingAddressField, zeehoAddressField, zeehoSEPlusAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
+        [nameField, ipField, ssidField, passwordField, channelField, zeehoAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -2619,42 +2368,11 @@ extension ReceiverViewController {
     @objc private func saveHeadUnitOutput() {
         UserDefaults.standard.set(outputMode.rawValue, forKey: "headUnitOutputV2")
         UserDefaults.standard.set(zeehoAddressField.text ?? "", forKey: "zeehoAddress")
-        UserDefaults.standard.set(zeehoSEPlusAddressField.text ?? "", forKey: "zeehoSEPlusAddress")
-        UserDefaults.standard.set(tailingAddressField.text ?? "", forKey: "tailingAddress")
         refreshVideoOutputSummary()
     }
     @objc private func pandaQualityChanged() {
         guard !running else { return }
         UserDefaults.standard.set(selectedPandaBitrate.rawValue, forKey: "pandaBitrate")
-        refreshVideoOutputSummary()
-        reloadVisibleSettings()
-    }
-    @objc private func zeehoFrameRateChanged() {
-        guard !running else { return }
-        UserDefaults.standard.set(selectedZeehoFrameRate.rawValue, forKey: "zeehoSEPlusFrameRate")
-        refreshVideoOutputSummary()
-        reloadVisibleSettings()
-    }
-    @objc private func zeehoVideoSettingsChanged() {
-        guard !running else { return }
-        UserDefaults.standard.set(selectedZeehoCanvas.rawValue, forKey: "zeehoSEPlusCanvas")
-        UserDefaults.standard.set(zeehoSEPlusVideoModeControl.selectedSegmentIndex, forKey: "zeehoSEPlusVideoMode")
-        updateVideoAspect()
-        refreshVideoOutputSummary()
-        reloadVisibleSettings()
-    }
-    @objc private func zeehoAE4iSettingsChanged() {
-        guard !running else { return }
-        let defaults = UserDefaults.standard
-        defaults.set(selectedZeehoAE4iFrameRate.rawValue, forKey: "zeehoAE4iFrameRate")
-        defaults.set(selectedZeehoAE4iBitrate.rawValue, forKey: "zeehoAE4iBitrate")
-        defaults.set(selectedZeehoAE4iEncodeProfile.rawValue, forKey: "zeehoAE4iEncodeProfile")
-        refreshVideoOutputSummary()
-        reloadVisibleSettings()
-    }
-    @objc private func zeehoAutomaticAddressChanged() {
-        UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
-        UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
         refreshVideoOutputSummary()
         reloadVisibleSettings()
     }
@@ -2742,7 +2460,7 @@ extension ReceiverViewController {
                     .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
                            CWL("车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
                     .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
-                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。AirPlay 在首页选接收设备。"))
+                           CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。"))
                 ]),
                 SettingsSection(CWL("3. 常见问题"), [
                     .guide(CWL("卡在正在连接"), icon: ("arrow.clockwise", .systemOrange),
@@ -2786,7 +2504,7 @@ extension ReceiverViewController {
                 SettingsSection(CWL("连接与输出"), connection),
                 SettingsSection("CarPlay", [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
-                        if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true { return "跟随仪表上报尺寸" }
+                        if self.outputMode.zeehoProfile != nil { return "跟随车机上报尺寸" }
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
@@ -2815,21 +2533,11 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面")) { [unowned self] in
             if let profile = outputMode.zeehoProfile {
-                let size = profile != .zeeho62 ? "跟随仪表上报尺寸" : profile.preferredSize.description
+                let size = "跟随车机上报尺寸"
                 return [
                     SettingsSection(headUnitOutput.selectedTitle, [
                         .info(CWL("仪表画面"), "\(size) · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS"),
                         .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl)
-                    ]),
-                    viewAreaSection(),
-                    SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
-                ]
-            }
-            if outputMode == .tailing {
-                return [
-                    SettingsSection(CWL("台铃 4.3 寸"), footer: CWL("选择台铃输出时自动使用匹配的画面参数；切回其他输出后恢复原设置。"), [
-                        .info(CWL("仪表画面"), CWL("480×272 · JPEG · 最高 20 FPS")),
-                        .info(CWL("本机 CarPlay"), "960×544 · H.264 · 30 FPS")
                     ]),
                     viewAreaSection(),
                     SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
@@ -3097,7 +2805,7 @@ extension ReceiverViewController {
     }
 
     private func refreshHandlebarBluetooth() {
-        guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
+        guard running, modeControl.selectedSegmentIndex == 1 else {
             handlebarBluetooth.stop(); return
         }
         handlebarBluetooth.update(
@@ -3109,9 +2817,6 @@ extension ReceiverViewController {
 
     private func handlebarPage() -> SettingsPageController {
         page(CWL("车把按键（实验）")) { [unowned self] in
-            if outputMode == .zeehoAE6 {
-                return [SettingsSection(footer: CWL("当前档位使用极核仪表按键。上下键移动焦点，确认键选择，长按确认唤出 Siri。"), [])]
-            }
             let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
@@ -3354,46 +3059,17 @@ extension ReceiverViewController {
     private func headUnitConnectionSections() -> [SettingsSection] {
         switch outputMode {
         case .browser: return browserOutputSections()
-        case .airPlay: return airPlayOutputSections()
-        case .tailing: return tailingOutputSections()
-        case .zeeho, .zeehoAE4i, .zeehoAE6, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2:
-            let name: String
-            switch outputMode {
-            case .zeehoAE2: name = "极核 AE2 Pro 5 寸"
-            case .zeehoSEPlus: name = "极核 AE4 SE+ 升级版 5/5.5 寸"
-            case .zeehoAE4i: name = CWL("极核 AE4i Pro+ 6.2 寸（2048×968）")
-            case .zeehoAE6: name = CWL("极核 AE6 Pro 6.2 寸（2048×968）")
-            case .zeehoAE5i: name = "熊猫 MINI 车机（1024×496）"
-            default: name = "极核 AE4 MAX2+ 6.2 寸"
-            }
+        case .zeehoAE5i:
             var rows: [SettingsRow] = []
-            if outputMode == .zeehoAE5i {
-                rows.append(.info(CWL("画面规格"), "1024×496 · H.264 · 30 FPS"))
-                rows.append(.control(CWL("固定车机 IP"), icon: ("network", .systemBlue), pandaFixedIPSwitch))
-            } else {
-                rows.append(.control("自动查找仪表 IP", icon: ("network", .systemBlue), outputMode == .zeehoSEPlus ? zeehoSEPlusAutomaticSwitch : zeeho62AutomaticSwitch))
-            }
-            if outputMode == .zeehoAE4i || outputMode == .zeehoAE6 {
-                rows.append(.info(CWL("画面规格"), CWL("跟随仪表上报尺寸 · 最高 2048×968 · H.264")))
-                rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoAE4iFrameRateControl))
-                rows.append(.control(CWL("编码码率"), icon: ("speedometer", .systemOrange), zeehoAE4iBitrateControl))
-                rows.append(.control(CWL("编码档位"), icon: ("film", .systemIndigo), zeehoAE4iEncodeProfileControl))
-                rows.append(.info(CWL("当前参数"), "\(selectedZeehoAE4iFrameRate.rawValue) FPS · \(selectedZeehoAE4iBitrate.title) · \(selectedZeehoAE4iEncodeProfile.title)"))
-            }
-            if outputMode == .zeehoSEPlus {
-                rows.append(.control(CWL("仪表目标帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), zeehoSEPlusFrameRateControl))
-                rows.append(.control("CarPlay 画面", icon: ("aspectratio", .systemGreen), zeehoSEPlusCanvasControl))
-                rows.append(.control("视频发送方式", icon: ("film", .systemIndigo), zeehoSEPlusVideoModeControl))
-                rows.append(.info("当前发送方式", selectedZeehoVideoMode.title))
-                rows.append(.info(CWL("使用说明"), "全宽适合本机 1600×770 仪表。直传兼容性待实测，黑屏时改回兼容转码。25 FPS 或启用 BMS 卡片时自动使用转码。锁屏时暂停手机预览，后台保持需开启。"))
-            }
+            rows.append(.info(CWL("画面规格"), "1024×496 · H.264 · 30 FPS"))
+            rows.append(.control(CWL("固定车机 IP"), icon: ("network", .systemBlue), pandaFixedIPSwitch))
             if usesAutomaticZeehoAddress {
-                rows.append(.info("仪表 IP", "连接时自动匹配，结果见日志"))
+                rows.append(.info("车机 IP", "连接时自动匹配，结果见日志"))
             } else {
-                rows.append(.field(CWL("仪表 IP 地址"), activeZeehoAddressField, placeholder: "192.168.0.1"))
+                rows.append(.field(CWL("车机 IP 地址"), zeehoAddressField, placeholder: "192.168.0.1"))
             }
             rows.append(.note(zeehoStatus))
-            return [SettingsSection(name, footer: CWL("先在 Panda 点“启动本机 CarPlay”。若仪表没出画，保持 Panda 运行，再去极核 APP 打开仪表投屏导航。仪表出画后立刻切回或划掉极核 APP。声音由 iPhone 或蓝牙输出。"), rows)]
+            return [SettingsSection("熊猫 MINI 车机（1024×496）", footer: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机上打开投屏导航。声音由 iPhone 或蓝牙输出。"), rows)]
         default: return []
         }
     }
@@ -3425,155 +3101,6 @@ extension ReceiverViewController {
                 self.alert(CWL("无法打开快捷指令"), CWL("请在 iPhone 上安装或打开 Apple 的「快捷指令」，然后在「自动化」中添加车辆。"))
             }
         }
-    }
-
-    private func airPlayOutputSections() -> [SettingsSection] {
-        [
-            SettingsSection(CWL("AirPlay（实验）"), footer: CWL("在主界面的 AirPlay 连接卡选择设备。画面有缓冲，触控在 iPhone 上操作，声音沿用 iPhone 或车机蓝牙。"), [
-                .field(CWL("播放端口"), videoOutputPortField),
-                .note(airPlayStatus)
-            ])
-        ]
-    }
-
-    private func prepareExternalOutput(configuration: ReceiverConfiguration) {
-        if configuration.zeehoAddress != nil { updateZeehoStatus(CWL("正在连接极核仪表…")) }
-        if configuration.tailingAddress != nil { updateTailingStatus(CWL("正在连接台铃仪表…")) }
-        guard let id = configuration.airPlayStreamID, let port = configuration.videoOutputPort else { return }
-        airPlayStreamID = id
-        airPlayStreamURL = URL(string: "http://\(configuration.address):\(port)/airplay/\(id.uuidString)/master.m3u8")
-        updateAirPlayStatus(CWL("正在准备直播画面…"))
-    }
-
-    private var airPlaySourceIsStale: Bool {
-        guard let last = airPlayLastVideoAt else { return false }
-        return ProcessInfo.processInfo.systemUptime - last >= 10
-    }
-
-    private func retryAirPlayTransport() {
-        guard running, outputMode == .airPlay else { return }
-        if airPlaySourceIsStale {
-            // Reloading old HLS segments cannot restore the CarPlay producer.
-            restartCarPlay(reason: CWL("AirPlay 长时间未收到新画面，重新建立 CarPlay 会话"))
-        } else {
-            startAirPlayTransport()
-        }
-    }
-
-    private func startAirPlayTransport() {
-        guard airPlayReady, let url = airPlayStreamURL else { return }
-        let player: AVPlayer
-        if let existing = airPlayPlayer {
-            player = existing
-        } else {
-            // Local video stays on the CarPlay surface. Each session owns its player.
-            player = AVPlayer()
-            player.allowsExternalPlayback = true
-            player.usesExternalPlaybackWhileExternalScreenIsActive = true
-            airPlayRouteObservation = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { [weak self] in self?.refreshAirPlayPlaybackStatus() }
-            }
-            airPlayPlayer = player
-        }
-        // Replacing an item must also discard observations of that item's wait state.
-        airPlayItemObservation = nil
-        airPlayTimeObservation = nil
-        airPlayWaitingSince = nil
-        let item = AVPlayerItem(url: url)
-        if airPlayHealthTimer == nil {
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshAirPlayPlaybackStatus() }
-            RunLoop.main.add(timer, forMode: .common)
-            airPlayHealthTimer = timer
-        }
-        #if DEBUG
-        airPlayDiagnostic = ""
-        log(CWL("AirPlay HLS 已就绪：{1}", [String(describing: url.absoluteString)]))
-        #endif
-        airPlayTimeObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { [weak self] in self?.refreshAirPlayPlaybackStatus() }
-        }
-        airPlayItemObservation = item.observe(\.status, options: [.new]) { [weak self, weak item] _, _ in
-            DispatchQueue.main.async { [weak self, weak item] in
-                guard let self, let item, self.airPlayPlayer?.currentItem === item else { return }
-                self.refreshAirPlayPlaybackStatus()
-            }
-        }
-        player.replaceCurrentItem(with: item)
-        player.play()
-        refreshAirPlayPlaybackStatus()
-    }
-
-    @objc private func airPlayAudioRouteChanged() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.refreshAirPlayPlaybackStatus()
-            self.refreshHandlebarBluetooth()
-            self.log("当前声音路由：\(self.audioRouteDescription)")
-            self.reloadVisibleSettings()
-        }
-    }
-
-    private func refreshAirPlayPlaybackStatus() {
-        guard running, outputMode == .airPlay, airPlayReady, let player = airPlayPlayer,
-              let item = player.currentItem else { return }
-        #if DEBUG
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue)/\($0.portName)" }.joined(separator: ", ")
-        let error = item.error as NSError?
-        let errorDetail = error.map { "\($0.domain)(\($0.code)) \($0.localizedDescription)" } ?? "–"
-        let diagnostic = CWL("AirPlay 播放器：item={1} time={2} 外部视频={3} 路由={4} 等待={5} 错误={6}", [String(describing: item.status.rawValue), String(describing: player.timeControlStatus.rawValue), String(describing: player.isExternalPlaybackActive), String(describing: outputs), String(describing: player.reasonForWaitingToPlay?.rawValue ?? "–"), String(describing: errorDetail)])
-        if diagnostic != airPlayDiagnostic { airPlayDiagnostic = diagnostic; log(diagnostic) }
-        #endif
-        let now = ProcessInfo.processInfo.systemUptime
-        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-            if airPlayWaitingSince == nil { airPlayWaitingSince = now }
-        } else { airPlayWaitingSince = nil }
-        let prolongedWait = airPlayWaitingSince.map { now - $0 >= 10 } ?? false
-        let sourceStale = airPlaySourceIsStale
-        if sourceStale != airPlaySourceWasStale {
-            airPlaySourceWasStale = sourceStale
-            log(sourceStale ? CWL("已超过 10 秒未收到新画面，可重试连接 CarPlay。") : CWL("AirPlay 已恢复接收新画面。"))
-        }
-        let paused = item.status == .readyToPlay && player.timeControlStatus == .paused
-        airPlayRetryButton.isHidden = item.status != .failed && !sourceStale && !prolongedWait && !paused
-        if sourceStale {
-            updateAirPlayStatus(CWL("已超过 10 秒未收到新画面，可重试连接 CarPlay。"))
-            return
-        }
-        if item.status == .failed {
-            updateAirPlayStatus(CWL("AirPlay 画面加载失败，可以重试。"))
-            return
-        }
-        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-            updateAirPlayStatus(prolongedWait ? CWL("AirPlay 缓冲时间较长，可以重试。") : CWL("AirPlay 正在缓冲画面…"))
-            return
-        }
-        if paused {
-            updateAirPlayStatus(CWL("AirPlay 已暂停，可以重试。"))
-            return
-        }
-        let defaults = UserDefaults.standard
-        if player.isExternalPlaybackActive {
-            let route = AVAudioSession.sharedInstance().currentRoute.outputs.first { $0.portType == .airPlay }
-            if let name = route?.portName, !name.isEmpty {
-                defaults.set(name, forKey: Self.lastAirPlayDeviceKey)
-                updateAirPlayStatus(CWL("正在投放到 {1}", [String(describing: name)]))
-            } else {
-                updateAirPlayStatus(CWL("正在通过 AirPlay 投放"))
-            }
-        } else if let previous = defaults.string(forKey: Self.lastAirPlayDeviceKey) {
-            updateAirPlayStatus(CWL("上次设备：{1}", [String(describing: previous)]))
-        } else {
-            updateAirPlayStatus(CWL("画面已就绪，可选择设备。"))
-        }
-    }
-
-    private func tailingOutputSections() -> [SettingsSection] {
-        [
-            SettingsSection(CWL("台铃 4.3 寸"), footer: CWL("适用于 TL-DASH-V2 仪表。iPhone 加入仪表 Wi-Fi，在「Wi-Fi 与网络」填写该网络信息；开启仪表投屏后启动 CarPlay。请先退出其他投屏 App。"), [
-                .field(CWL("仪表 IP 地址"), tailingAddressField, placeholder: "192.168.1.1")
-            ]),
-            SettingsSection(footer: CWL("仪表输出固定为 480×272、JPEG，最高 20 FPS。本机 CarPlay 使用 H.264、960×544、30 FPS。声音由 iPhone／蓝牙输出；仪表不回传触控。"), [.note(tailingStatus)])
-        ]
     }
 
     private func browserOutputSections() -> [SettingsSection] {

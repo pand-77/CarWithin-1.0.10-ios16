@@ -16,7 +16,6 @@ struct ReceiverConfiguration {
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var browserAudio = false
-    var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?
     /// HTTPS (WebCodecs) port; nil disables it. Defaults to the HTTP port + 1.
@@ -26,15 +25,12 @@ struct ReceiverConfiguration {
     var zeehoAutomaticAddress = false
     var zeehoQianjiang = false
     var zeehoHandlebarInput = false
-    var zeehoProfile: TailingDisplayProfile = .zeeho62
+    var zeehoProfile: TailingDisplayProfile = .zeehoAE5i
     var zeehoFrameRate: ZeehoFrameRate = .fps25
     var zeehoVideoMode: ZeehoVideoMode = .transcode
     /// 新一代 6.2 寸（AE4i Pro+）可单独调的码率与 H.264 档位。
     var zeehoBitrate: ZeehoBitrate = .auto
     var zeehoEncodeProfile: ZeehoEncodeProfile = .baseline
-    var tailingAddress: String?
-    /// 熊猫 MINI 探针档：只监听、只记录，不涉及任何既有输出。
-    var pandaProbe = false
     var tailingPhoneInfo: TailingPhoneInfo?
     var carLinkRelayAddress: String?
     static let carLinkRelayPort: UInt16 = 24890
@@ -151,14 +147,6 @@ struct ReceiverConfiguration {
                   !zeehoAddress.hasPrefix("127."), !zeehoAddress.hasPrefix("0."),
                   !zeehoAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
                 throw ConfigurationError(CWL("请输入有效的极核仪表 IPv4 地址，与本机 IP 不同。"))
-            }
-        }
-        if let tailingAddress {
-            var target = in_addr()
-            guard inet_pton(AF_INET, tailingAddress, &target) == 1, tailingAddress != address,
-                  !tailingAddress.hasPrefix("127."), !tailingAddress.hasPrefix("0."),
-                  UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
-                throw ConfigurationError(CWL("请输入有效的台铃仪表 IPv4 地址，与本机 IP 不同。"))
             }
         }
         if let carLinkRelayAddress {

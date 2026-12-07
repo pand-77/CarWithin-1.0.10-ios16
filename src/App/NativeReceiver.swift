@@ -58,25 +58,7 @@ final class NativeReceiver {
     private var airPlayIdentity: AirPlayCredentials?
     private let videoOutput = VideoOutputServer()
     private let zeeho = ZeehoOutput()
-    private lazy var zeeho62 = Zeeho62Legacy.ReconnectingOutput(queue: queue)
     var onZeehoState: ((String) -> Void)?
-    enum ReconnectingInstrument {
-        case zeeho62
-
-        var name: String {
-            switch self {
-            case .zeeho62: return "极核 6.2 寸"
-            }
-        }
-    }
-    var onStaleInstrumentSource: ((ReconnectingInstrument) -> Void)?
-    var onFirstInstrumentVideo: (() -> Void)?
-    private var lastInstrumentVideoAt: TimeInterval?
-    private var instrumentReconnectProbe = UUID()
-    private var instrumentVideoStale = false
-    private let tailing = TailingOutput()
-    private let pandaProbe = PandaProbe()
-    var onTailingState: ((String) -> Void)?
     var onCarLinkState: ((String) -> Void)?
     /// Main thread: the primary browser's screen changed.
     var onBrowserDisplay: ((BrowserDisplay?, UUID?) -> Void)?
@@ -94,7 +76,6 @@ final class NativeReceiver {
     var onProjectionVideoReady: (() -> Void)?
     var onFirstBrowserVideo: (() -> Void)?
     private var receivedBrowserVideo = false
-    var onAirPlayReady: ((UUID) -> Void)?
     var onVideoOutputState: ((String) -> Void)?
     var onFailure: (() -> Void)?
 
@@ -104,27 +85,9 @@ final class NativeReceiver {
         queue.async { [weak self] in
             guard let self else { return }
             self.zeeho.setBMSOverlay(image, configuration: configuration)
-            self.zeeho62.setBMSOverlay(image, configuration: configuration)
         }
     }
 
-
-    private func watchVideoAfterReconnect(_ instrument: ReconnectingInstrument, address: String, run: UUID) {
-        queue.async { [weak self] in
-            guard let self, self.generation == run else { return }
-            let probe = UUID(), reconnectAt = ProcessInfo.processInfo.systemUptime
-            self.instrumentReconnectProbe = probe
-            self.requestKeyFrameOnQueue(reason: "\(instrument.name)回连")
-            self.queue.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self, self.generation == run, self.instrumentReconnectProbe == probe,
-                      (self.lastInstrumentVideoAt ?? 0) < reconnectAt,
-                      ReceiverConfiguration.wifiIPv4Address() == address else { return }
-                self.instrumentVideoStale = true
-                self.log("\(instrument.name)仪表已回连，但本机 CarPlay 未恢复新画面")
-                DispatchQueue.main.async { [weak self] in self?.onStaleInstrumentSource?(instrument) }
-            }
-        }
-    }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
                preferredViewer: UUID? = nil) {
@@ -135,9 +98,6 @@ final class NativeReceiver {
             self.sessionStartUptime = ProcessInfo.processInfo.systemUptime
             self.loggedFirstVideo = false
             self.videoOutput.onLog = { [weak self] in self?.log($0) }
-            self.videoOutput.onAirPlayReady = { [weak self] id in
-                DispatchQueue.main.async { [weak self] in self?.onAirPlayReady?(id) }
-            }
             self.videoOutput.onState = { [weak self] in self?.onVideoOutputState?($0) }
             self.videoOutput.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
             self.displaySize = (configuration.width, configuration.height)
@@ -160,55 +120,26 @@ final class NativeReceiver {
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
-                if configuration.zeehoProfile == .zeeho62 {
-                    let run = self.generation
-                    let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
-                        model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
-                    self.zeeho62.start(localAddress: configuration.address,
-                        targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
-                        onState: { [weak self] in self?.onZeehoState?($0) },
-                        onLog: { [weak self] in self?.log($0) },
-                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
-                        onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.zeeho62, address: address, run: run) },
-                        onGiveUp: { [weak self] in self?.fail("极核 6.2 寸持续连接失败超过 3 分钟，已停止 CarPlay") })
-                } else {
-                    self.zeeho.start(localAddress: configuration.address,
-                        targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
-                        profile: configuration.zeehoProfile, frameRate: configuration.zeehoFrameRate,
-                        qianjiang: false,
-                        bitrateOverride: configuration.zeehoBitrate.bitsPerSecond,
-                        encodeProfile: configuration.zeehoEncodeProfile,
-                        videoMode: configuration.zeehoVideoMode,
-                        sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
-                        onState: { [weak self] in self?.onZeehoState?($0) },
-                        onLog: { [weak self] in self?.log($0) },
-                        onInput: configuration.zeehoHandlebarInput ? { [weak self, token = self.generation] event in
-                            self?.handleZeehoInput(event, generation: token)
-                        } : nil,
-                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
-                }
-            }
-            if configuration.pandaProbe {
-                self.pandaProbe.onLog = { [weak self] in self?.log($0) }
-                self.pandaProbe.onState = { [weak self] in self?.onTailingState?($0) }
-                self.pandaProbe.start(localAddress: configuration.address)
-            }
-            if let target = configuration.tailingAddress {
-                self.tailing.onLog = { [weak self] in self?.log($0) }
-                self.tailing.onState = { [weak self] in self?.onTailingState?($0) }
-                self.tailing.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: CWL("台铃解码恢复")) }
-                let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-                    versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
-                    model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    width: configuration.width, height: configuration.height, rotation: 1)
-                self.tailing.start(localAddress: configuration.address, targetAddress: target, phone: phone)
+                self.zeeho.start(localAddress: configuration.address,
+                    targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
+                    profile: configuration.zeehoProfile, frameRate: configuration.zeehoFrameRate,
+                    qianjiang: false,
+                    bitrateOverride: configuration.zeehoBitrate.bitsPerSecond,
+                    encodeProfile: configuration.zeehoEncodeProfile,
+                    videoMode: configuration.zeehoVideoMode,
+                    sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
+                    onState: { [weak self] in self?.onZeehoState?($0) },
+                    onLog: { [weak self] in self?.log($0) },
+                    onInput: configuration.zeehoHandlebarInput ? { [weak self, token = self.generation] event in
+                        self?.handleZeehoInput(event, generation: token)
+                    } : nil,
+                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
             }
             if let port = configuration.videoOutputPort {
                 self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                        width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                        performance: configuration.browserPerformance, showTouches: configuration.showTouches,
-                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio,
-                                       airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
+                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio)
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
             catch { self.fail(CWL("AirPlay 身份创建失败：{1}", [String(describing: error.localizedDescription)])); return }
@@ -427,13 +358,8 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
         receivedBrowserVideo = false
-        lastInstrumentVideoAt = nil
-        instrumentVideoStale = false
         videoOutput.stop()
         zeeho.stop()
-        zeeho62.stop()
-        tailing.stop()
-        pandaProbe.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
         diagnosticCPU = TailingPerformanceDiagnostics.cpuTime()
@@ -562,19 +488,8 @@ final class NativeReceiver {
                         DispatchQueue.main.async { [weak self] in self?.onFirstBrowserVideo?() }
                     }
                     if configuration.zeehoAddress != nil {
-                        if configuration.zeehoProfile == .zeeho62 { self.zeeho62.append(data, codec: codec, keyframe: keyframe) }
-                        else { self.zeeho.append(data, codec: codec, keyframe: keyframe) }
+                        self.zeeho.append(data, codec: codec, keyframe: keyframe)
                     }
-                    if configuration.zeehoAddress != nil && configuration.zeehoProfile == .zeeho62 {
-                        if self.lastInstrumentVideoAt != nil || keyframe {
-                            if self.lastInstrumentVideoAt == nil || self.instrumentVideoStale {
-                                self.instrumentVideoStale = false
-                                DispatchQueue.main.async { [weak self] in self?.onFirstInstrumentVideo?() }
-                            }
-                            self.lastInstrumentVideoAt = ProcessInfo.processInfo.systemUptime
-                        }
-                    }
-                    if configuration.tailingAddress != nil { self.tailing.append(data, codec: codec) }
                     guard self.localVideoEnabled else { return }
                     if self.localSkipping {
                         guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }

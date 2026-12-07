@@ -132,7 +132,7 @@ final class ZeehoOutput {
             self.prioritizeQuality = prioritizeQuality
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
-            self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
+            self.usesRelay = false
             self.localIP = localAddress
             self.targetIP = targetAddress
             self.profile = profile
