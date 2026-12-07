@@ -6,6 +6,15 @@ import VideoToolbox
 final class ZeehoOutput {
     private let queue = DispatchQueue(label: "CarWithin.zeeho", qos: .userInitiated)
     private var session: Session?
+    private var bmsImage: CGImage?
+    private var bmsConfiguration = ANTBMSCardConfiguration()
+
+    func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
+        bmsImage = image; bmsConfiguration = configuration
+        let current = session
+        queue.async { current?.setBMSOverlay(image, configuration: configuration) }
+    }
+
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
@@ -31,7 +40,11 @@ final class ZeehoOutput {
                            onState: onState, onLog: onLog, onInput: onInput,
                            requestKeyframe: requestKeyframe)
         session = next
-        queue.async { next.start() }
+        let overlay = bmsImage, configuration = bmsConfiguration
+        queue.async {
+            next.setBMSOverlay(overlay, configuration: configuration)
+            next.start()
+        }
     }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
@@ -131,6 +144,23 @@ final class ZeehoOutput {
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
+        }
+
+        // Output-queue only. Once compositing is needed, remain in transcode
+        // until the next session to avoid switching codecs on a dependent P-frame.
+        func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
+            canvas.setBMSOverlay(image, configuration: configuration)
+            guard image != nil else { return }
+            let switched = lock.withLock {
+                guard usesRelay else { return false }
+                usesRelay = false
+                return true
+            }
+            if switched {
+                relayCondition.lock(); relayCondition.broadcast(); relayCondition.unlock()
+                onLog(CWL("BMS 电池卡片已启用，本次极核输出自动改用兼容转码"))
+                requestKeyframe()
+            }
         }
 
         func start() {
