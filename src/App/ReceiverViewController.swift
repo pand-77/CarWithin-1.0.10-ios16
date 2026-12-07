@@ -1524,7 +1524,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
-        ensureInstrumentAutoStartTimer()
         refreshNetworkAddresses()
         guard running else {
             if !waitingForNetwork { modeChanged() }
@@ -2028,8 +2027,8 @@ extension ReceiverViewController {
     }
 
     private func diagnosticsPage() -> SettingsPageController {
-        page(CWL("诊断与实验")) { [unowned self] in
-            experimentSections() + [diagnosticsSection()]
+        page(CWL("诊断信息")) { [unowned self] in
+            [diagnosticsSection()]
         }
     }
 
