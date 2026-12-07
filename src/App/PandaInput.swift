@@ -1,6 +1,6 @@
 import Foundation
 
-/// 车机（ZEEHO 协议）把件按键与触摸事件。
+/// 熊猫 MINI 车机（Panda 协议）把件按键与触摸事件。
 ///
 /// 车机固件（`cf_easyconnect`）把车把按键的 `mii::Input::KeyCode` 映射成 `ECBtnCode`，
 /// 再把 `KeyPressType` 转成 `ECBtnEventType`，通过 PXC 控制通道 `0x10350` 发给手机；
@@ -10,7 +10,7 @@ import Foundation
 /// 按键码表与按键类型的对应关系，来自抖音博主「专业拧瓶盖员」
 /// （https://v.douyin.com/Jbd2pAEapwI/）公开的车机固件反汇编整理；
 /// 感谢原作者分享，否则没有这份码表就只能靠逐个试码。
-enum ZeehoInputEvent {
+enum PandaInputEvent {
     case button(code: Int, type: Int)
     case touch(x: Int, y: Int, slot: Int, down: Bool)
 }
@@ -20,7 +20,7 @@ enum ZeehoInputEvent {
 /// 数值取自车机固件 `cf_easyconnect` 偏移 `0x2dd8c`（原始写入）/`0x2dee8`（编译器折叠）
 /// 的 5 个 LE uint32_t 映射表：`KEY_UP/DOWN/LEFT/RIGHT/ENTER → 0x1105/0x1106/0x1103/0x1104/0x1107`；
 /// `KEY_BACK → 0x2012`（`EasyConnectInputListener::onInputEvent` 的 0x1064 分支）。
-enum ZeehoButtonCode {
+enum PandaButtonCode {
     static let talkie = 0x1010
     static let navigation = 0x1020
     static let voiceAssistant = 0x1030
@@ -72,7 +72,7 @@ enum ZeehoButtonCode {
 /// 固件转换表（`EasyConnectInputListener::onInputEvent`，0x4269c8–0x426aa8）：
 /// `0x00 → 1 DOWN`、`0x40 → 0 UP`、`0x10 → 2 CLICK`、`0x11 → 2 CLICK`（长按连发）、
 /// `0x20 → 4 LONG_PRESS`、`0x30 → 3 DOUBLE_CLICK`。
-enum ZeehoKeyEventType {
+enum PandaKeyEventType {
     static let up = 0
     static let down = 1
     static let click = 2
@@ -93,7 +93,7 @@ enum ZeehoKeyEventType {
 
 /// `0x10350` / `0x20` 的载荷解析。已知两种编码：JSON（`{"code":…,"type":…}`）与
 /// 小端二进制（两个 uint16：code、type）。
-enum ZeehoInputParsing {
+enum PandaInputParsing {
     static func parseButton(_ payload: Data) -> (code: Int, type: Int)? {
         var body = payload
         while body.last == 0 { body.removeLast() }
@@ -101,11 +101,11 @@ enum ZeehoInputParsing {
         if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             let raw = object["code"] ?? object["btnCode"] ?? object["key"]
             guard let code = intValue(raw), code >= 0 else { return nil }
-            let type = object["type"].flatMap(intValue) ?? ZeehoKeyEventType.click
+            let type = object["type"].flatMap(intValue) ?? PandaKeyEventType.click
             return (code, type)
         }
         switch payload.count {
-        case 2: return (Int(payload.uint16LE(0)), ZeehoKeyEventType.click)
+        case 2: return (Int(payload.uint16LE(0)), PandaKeyEventType.click)
         case 4...: return (Int(payload.uint16LE(0)), Int(payload.uint16LE(2)))
         default: return nil
         }
@@ -140,31 +140,31 @@ enum ZeehoInputParsing {
 ///   被 CarPlay 占用，因此完全不映射。
 /// - `LEFT/RIGHT` 在 CarPlay 旋钮 HID 里没有对应方向，暂按「返回 / 选择」处理，
 ///   待实车确认再调。
-enum ZeehoButtonMapping {
+enum PandaButtonMapping {
     static func control(for code: Int, type: Int) -> CarPlayControl? {
         switch type {
-        case ZeehoKeyEventType.click:
+        case PandaKeyEventType.click:
             switch code {
-            case ZeehoButtonCode.dpadUp: return .knobPrevious
-            case ZeehoButtonCode.dpadDown: return .knobNext
-            case ZeehoButtonCode.dpadLeft: return .back
-            case ZeehoButtonCode.dpadRight: return .select
-            case ZeehoButtonCode.dpadCenter: return .select
-            case ZeehoButtonCode.mediaNext: return .next
-            case ZeehoButtonCode.mediaPrevious: return .previous
-            case ZeehoButtonCode.mediaPlayPause: return .playPause
-            case ZeehoButtonCode.voiceAssistant, ZeehoButtonCode.talkie: return .siri
-            case ZeehoButtonCode.navigation, ZeehoButtonCode.mode,
-                 ZeehoButtonCode.appFront, ZeehoButtonCode.home: return .home
-            case ZeehoButtonCode.appBack: return .back
-            case ZeehoButtonCode.hookSwitch: return .hookSwitch
+            case PandaButtonCode.dpadUp: return .knobPrevious
+            case PandaButtonCode.dpadDown: return .knobNext
+            case PandaButtonCode.dpadLeft: return .back
+            case PandaButtonCode.dpadRight: return .select
+            case PandaButtonCode.dpadCenter: return .select
+            case PandaButtonCode.mediaNext: return .next
+            case PandaButtonCode.mediaPrevious: return .previous
+            case PandaButtonCode.mediaPlayPause: return .playPause
+            case PandaButtonCode.voiceAssistant, PandaButtonCode.talkie: return .siri
+            case PandaButtonCode.navigation, PandaButtonCode.mode,
+                 PandaButtonCode.appFront, PandaButtonCode.home: return .home
+            case PandaButtonCode.appBack: return .back
+            case PandaButtonCode.hookSwitch: return .hookSwitch
             default: return nil
             }
-        case ZeehoKeyEventType.longPress:
+        case PandaKeyEventType.longPress:
             // 实测 AE6 Pro：长按确认键可正常唤出 Siri；BACK 属整车倒挡，不参与映射。
             switch code {
             // AE6 Pro 的 BACK 键是整车「倒车挡」，绝不能映射，否则骑行中会误挂倒挡。
-            case ZeehoButtonCode.dpadCenter: return .siri
+            case PandaButtonCode.dpadCenter: return .siri
             default: return nil
             }
         default:

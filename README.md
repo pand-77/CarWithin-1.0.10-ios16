@@ -2,12 +2,12 @@
 
 iPhone 当 CarPlay 显示终端，把画面投到熊猫 MINI 车机（1024×496 / 1024×516，30 FPS，H.264）。
 
-基于 [xmz28/CarWithin](https://github.com/xmz28/CarWithin) `v1.0.10`，只保留这一条链路；浏览器接收、HTTPS 接收页、蓝牙外设广播、车把按键、以及九号 / 台铃 / 极核等其它车型分支均已移除。
+基于 [xmz28/CarWithin](https://github.com/xmz28/CarWithin) `v1.0.10`，只保留这一条链路；浏览器接收、HTTPS 接收页、蓝牙外设广播、车把按键、以及其它品牌车型分支均已移除。
 
 ## 主要能力
 
 - 启动 CarPlay：iPhone 与车机在同一 Wi-Fi，App 内点「启动 CarPlay」即在本机出画
-- 车机投屏：ZEEHO 协议通道输出到熊猫 MINI，支持反控（触摸 / 方向盘键回传）
+- 车机投屏：Panda 协议通道输出到熊猫 MINI，支持反控（触摸 / 方向盘键回传）
 - 保活与重连：切后台用后台保活或画中画维持会话，回前台自动续画
 - Wi-Fi 预设：常去网络的名称 / 密码可存，切换网络时不用重填
 - 灵动岛进度（`ProjectionWidget`）

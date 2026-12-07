@@ -39,11 +39,11 @@ enum TailingProtocol {
 
     /// MotoPlay waits for an empty, identifier-preserving ack for these notifications.
     /// Commands that require a response body retain their dedicated handlers.
-    static func zeehoExtensionReply(to request: Control, profile: TailingDisplayProfile) throws -> Data? {
+    static func pandaExtensionReply(to request: Control, profile: TailingDisplayProfile) throws -> Data? {
         // 熊猫 MINI 车机（HUName EC-GJ-6858）在 10922 上会下发 0x00010470 功能清单
         // （28947 字节 JSON），要一个 cmd+1 的空 ack 才继续；AE5i 档原来不在名单里，
         // 车机等 12 秒后去敲 10711 一次就放弃。
-        guard profile == .zeehoAE5i, request.command == 0x10470 else { return nil }
+        guard profile == .pandaMini, request.command == 0x10470 else { return nil }
         switch request.command {
         case 0x103b0, 0x103a0, 0x10470, 0x104a0, 0x10020:
             return try control(request.command + 1, identifier: request.identifier)

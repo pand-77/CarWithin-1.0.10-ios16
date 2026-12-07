@@ -16,14 +16,14 @@ struct ReceiverConfiguration {
     var audioEnabled = true
     var rightHandDrive = false
     let deviceID: String
-    var zeehoAddress: String?
-    var zeehoAutomaticAddress = false
-    var zeehoHandlebarInput = false
-    var zeehoProfile: TailingDisplayProfile = .zeehoAE5i
-    var zeehoFrameRate: ZeehoFrameRate = .fps25
+    var pandaAddress: String?
+    var pandaAutomaticAddress = false
+    var pandaHandlebarInput = false
+    var pandaProfile: TailingDisplayProfile = .pandaMini
+    var pandaFrameRate: PandaFrameRate = .fps25
     /// 新一代 6.2 寸（AE4i Pro+）可单独调的码率与 H.264 档位。
-    var zeehoBitrate: ZeehoBitrate = .auto
-    var zeehoEncodeProfile: ZeehoEncodeProfile = .baseline
+    var outputBitrate: PandaBitrate = .auto
+    var pandaEncodeProfile: PandaEncodeProfile = .baseline
     var tailingPhoneInfo: TailingPhoneInfo?
     /// Physical width declared to the iPhone; larger values fit more (smaller) icons per page.
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
@@ -95,11 +95,11 @@ struct ReceiverConfiguration {
               (30...60).contains(maxFPS), maxFPS % 5 == 0, (100...400).contains(widthPhysicalMM) else {
             throw ConfigurationError(CWL("请选择受支持的分辨率和帧率。"))
         }
-        if let zeehoAddress, !zeehoAutomaticAddress {
+        if let pandaAddress, !pandaAutomaticAddress {
             var target = in_addr()
-            guard inet_pton(AF_INET, zeehoAddress, &target) == 1, zeehoAddress != address,
-                  !zeehoAddress.hasPrefix("127."), !zeehoAddress.hasPrefix("0."),
-                  !zeehoAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
+            guard inet_pton(AF_INET, pandaAddress, &target) == 1, pandaAddress != address,
+                  !pandaAddress.hasPrefix("127."), !pandaAddress.hasPrefix("0."),
+                  !pandaAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000 else {
                 throw ConfigurationError(CWL("请输入有效的车机 IPv4 地址，与本机 IP 不同。"))
             }
         }

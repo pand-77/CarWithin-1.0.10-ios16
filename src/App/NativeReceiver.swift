@@ -60,8 +60,8 @@ final class NativeReceiver {
     private var sessionStartUptime: TimeInterval?
     private var loggedFirstVideo = false
     private var airPlayIdentity: AirPlayCredentials?
-    private let zeeho = ZeehoOutput()
-    var onZeehoState: ((String) -> Void)?
+    private let panda = PandaOutput()
+    var onPandaState: ((String) -> Void)?
     /// Main thread: the CarPlay car button was tapped (requestUI).
     var onCarUIRequested: (() -> Void)?
     // NetService must be published/stopped on a thread with a run loop (main).
@@ -81,21 +81,21 @@ final class NativeReceiver {
             self.sessionStartUptime = ProcessInfo.processInfo.systemUptime
             self.loggedFirstVideo = false
             self.displaySize = (configuration.width, configuration.height)
-            if let target = configuration.zeehoAddress {
+            if let target = configuration.pandaAddress {
                 let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
-                self.zeeho.start(localAddress: configuration.address,
-                    targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
-                    profile: configuration.zeehoProfile, frameRate: configuration.zeehoFrameRate,
-                    bitrateOverride: configuration.zeehoBitrate.bitsPerSecond,
-                    encodeProfile: configuration.zeehoEncodeProfile,
+                self.panda.start(localAddress: configuration.address,
+                    targetAddress: configuration.pandaAutomaticAddress ? "" : target,
+                    profile: configuration.pandaProfile, frameRate: configuration.pandaFrameRate,
+                    bitrateOverride: configuration.outputBitrate.bitsPerSecond,
+                    encodeProfile: configuration.pandaEncodeProfile,
                     sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
-                    onState: { [weak self] in self?.onZeehoState?($0) },
+                    onState: { [weak self] in self?.onPandaState?($0) },
                     onLog: { [weak self] in self?.log($0) },
-                    onInput: configuration.zeehoHandlebarInput ? { [weak self, token = self.generation] event in
-                        self?.handleZeehoInput(event, generation: token)
+                    onInput: configuration.pandaHandlebarInput ? { [weak self, token = self.generation] event in
+                        self?.handlePandaInput(event, generation: token)
                     } : nil,
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("车机解码恢复")) })
             }
@@ -208,9 +208,9 @@ final class NativeReceiver {
             self.activeMedia?.touch(contacts)
         }
     }
-    private var zeehoConfirmHeld = false
+    private var pandaConfirmHeld = false
 
-    private func handleZeehoInput(_ event: ZeehoInputEvent, generation: UUID) {
+    private func handlePandaInput(_ event: PandaInputEvent, generation: UUID) {
         queue.async { [weak self] in
             guard let self, self.generation == generation, self.activeMedia != nil else { return }
             if case let .touch(x, y, slot, down) = event {
@@ -219,22 +219,22 @@ final class NativeReceiver {
                 let nx = min(max(Double(x) / 1024.0, 0), 1)
                 let ny = min(max(Double(y) / 500.0, 0), 1)
                 log("触摸: 槽 \(slot) \(down ? "按下" : "抬起") 原始(\(x),\(y)) → 归一(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
-                self.touches(source: "zeeho", down ? [TouchPoint(id: slot, x: nx, y: ny)] : [])
+                self.touches(source: "panda", down ? [TouchPoint(id: slot, x: nx, y: ny)] : [])
                 return
             }
             guard case let .button(code, type) = event else { return }
-            let confirm = code == ZeehoButtonCode.dpadCenter
-            if confirm, type == ZeehoKeyEventType.down {
-                self.zeehoConfirmHeld = false
+            let confirm = code == PandaButtonCode.dpadCenter
+            if confirm, type == PandaKeyEventType.down {
+                self.pandaConfirmHeld = false
             }
             let control: CarPlayControl
             switch (code, type) {
-            case (ZeehoButtonCode.dpadUp, ZeehoKeyEventType.click): control = .knobPrevious
-            case (ZeehoButtonCode.dpadDown, ZeehoKeyEventType.click): control = .knobNext
-            case (ZeehoButtonCode.dpadCenter, ZeehoKeyEventType.click) where !self.zeehoConfirmHeld:
+            case (PandaButtonCode.dpadUp, PandaKeyEventType.click): control = .knobPrevious
+            case (PandaButtonCode.dpadDown, PandaKeyEventType.click): control = .knobNext
+            case (PandaButtonCode.dpadCenter, PandaKeyEventType.click) where !self.pandaConfirmHeld:
                 control = .select
-            case (ZeehoButtonCode.dpadCenter, ZeehoKeyEventType.longPress) where !self.zeehoConfirmHeld:
-                self.zeehoConfirmHeld = true
+            case (PandaButtonCode.dpadCenter, PandaKeyEventType.longPress) where !self.pandaConfirmHeld:
+                self.pandaConfirmHeld = true
                 control = .siri
             default: return
             }
@@ -312,10 +312,10 @@ final class NativeReceiver {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
     }
     private func stopOnQueue() {
-        zeehoConfirmHeld = false
+        pandaConfirmHeld = false
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
-        zeeho.stop()
+        panda.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
         diagnosticCPU = NativeReceiver.cpuTime()
@@ -433,8 +433,8 @@ final class NativeReceiver {
                         DispatchQueue.main.async { projectionVideoReady() }
                     }
                     if keyframe { self.keyframeArrived() }
-                    if configuration.zeehoAddress != nil {
-                        self.zeeho.append(data, codec: codec, keyframe: keyframe)
+                    if configuration.pandaAddress != nil {
+                        self.panda.append(data, codec: codec, keyframe: keyframe)
                     }
                     guard self.localVideoEnabled else { return }
                     if self.localSkipping {

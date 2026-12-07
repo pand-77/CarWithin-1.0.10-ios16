@@ -57,14 +57,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
     private let controlBar = UIStackView()
-    private let zeehoCard = UIStackView()
-    private let zeehoCardStatus = UILabel()
-    private let zeehoStatus = StatusLabel()
-    private let zeehoAddressField = UITextField()
+    private let pandaCard = UIStackView()
+    private let pandaCardStatus = UILabel()
+    private let pandaStatus = StatusLabel()
+    private let pandaAddressField = UITextField()
     /// 熊猫 MINI：车机地址固定，默认直连 192.168.0.1，不扫网段；
     /// 关掉后回到自动查找，本机 Wi-Fi 下自测时用。
     private let pandaFixedIPSwitch = UISwitch()
-    private let pandaBitrateControl = ChoiceMenu(items: ZeehoBitrate.allCases.map(\.title))
+    private let pandaBitrateControl = ChoiceMenu(items: PandaBitrate.allCases.map(\.title))
     private let audioRoutePicker: AVRoutePickerView = {
         let picker = AVRoutePickerView()
         picker.prioritizesVideoDevices = false
@@ -84,17 +84,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }.joined(separator: "、")
     }
     /// 熊猫 MINI 是车机，CarPlay 有地图滚动和动画，25 会顿；这一档提到 30，
-    /// 码率随 ZeehoFrameRate.bitrate 自动变成 2.5 Mbps × 30 / 25 = 3 Mbps。
-    private var selectedZeehoFrameRate: ZeehoFrameRate { .fps30 }
-    private var selectedPandaBitrate: ZeehoBitrate {
-        let options = ZeehoBitrate.allCases
+    /// 码率随 PandaFrameRate.bitrate 自动变成 2.5 Mbps × 30 / 25 = 3 Mbps。
+    private var selectedPandaFrameRate: PandaFrameRate { .fps30 }
+    private var selectedPandaBitrate: PandaBitrate {
+        let options = PandaBitrate.allCases
         let index = max(0, min(pandaBitrateControl.selectedSegmentIndex, options.count - 1))
         return options[index]
     }
-    private var usesAutomaticZeehoAddress: Bool { !pandaFixedIPSwitch.isOn }
-    private func updateZeehoStatus(_ message: String) {
-        zeehoStatus.text = message
-        zeehoCardStatus.text = message
+    private var usesAutomaticPandaAddress: Bool { !pandaFixedIPSwitch.isOn }
+    private func updatePandaStatus(_ message: String) {
+        pandaStatus.text = message
+        pandaCardStatus.text = message
     }
 
     private var needsNetworkDetails: Bool { true }
@@ -150,18 +150,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. 历史编号保留，避免已存设置错位。
-        case zeehoAE5i = 34
+        case pandaMini = 34
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.zeehoAE5i]
+        static let menuOrder: [Self] = [.pandaMini]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self) ?? 0 }
 
         var title: String { "熊猫" }
-        var zeehoProfile: TailingDisplayProfile { .zeehoAE5i }
+        var pandaProfile: TailingDisplayProfile { .pandaMini }
         var usesInstrumentWiFi: Bool { true }
     }
     private var outputMode: HeadUnitOutput {
         let index = headUnitOutput.selectedSegmentIndex
-        return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .zeehoAE5i
+        return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .pandaMini
     }
     /// 车机自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
     private var pausesLocalPreviewWhenInactive: Bool { true }
@@ -429,7 +429,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         specLabel.font = .systemFont(ofSize: 12.5)
         specLabel.textColor = .secondaryLabel
         specLabel.adjustsFontForContentSizeCategory = true
-        specLabel.isHidden = !isZeehoAE5iSelected
+        specLabel.isHidden = !isPandaMiniSelected
         specLabel.tag = 7301
         let copyLabel = UILabel() // panda-copy
         copyLabel.text = CWL("小巧灵动，出行更轻松\n让每一段旅程，都有熊猫的陪伴")
@@ -560,16 +560,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         stack.insertArrangedSubview(bottomBar, at: 5)
 
-        configureConnectionCard(zeehoCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
-            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机 APP 打开车机投屏导航。车机出画后立刻切回或划掉车机 APP。"), status: zeehoCardStatus)
-        let zeehoSettings = UIButton(type: .system)
-        zeehoSettings.configuration = .tinted()
-        zeehoSettings.configuration?.title = CWL("连接设置")
-        zeehoSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
-        zeehoCard.addArrangedSubview(zeehoSettings)
-        stack.addArrangedSubview(zeehoCard)
+        configureConnectionCard(pandaCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
+            instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机 APP 打开车机投屏导航。车机出画后立刻切回或划掉车机 APP。"), status: pandaCardStatus)
+        let pandaSettings = UIButton(type: .system)
+        pandaSettings.configuration = .tinted()
+        pandaSettings.configuration?.title = CWL("连接设置")
+        pandaSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
+        pandaCard.addArrangedSubview(pandaSettings)
+        stack.addArrangedSubview(pandaCard)
         stack.addArrangedSubview(detailCard)
-        stack.insertArrangedSubview(inlineVideoContainer, at: 6)
+        stack.insertArrangedSubview(inlineVideoContainer, at: 4)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
@@ -584,11 +584,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
-        stack.insertArrangedSubview(videoActions, at: 7)
+        stack.insertArrangedSubview(videoActions, at: 5)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
-        stack.insertArrangedSubview(controlBar, at: 8)
+        stack.insertArrangedSubview(controlBar, at: 6)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -655,9 +655,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.receiver.touches(source: "local", points)
             self?.refreshFullscreenExitButton()
         }
-        receiver.onZeehoState = { [weak self] message in
-            guard let self, self.running, self.outputMode.zeehoProfile != nil else { return }
-            self.updateZeehoStatus(message)
+        receiver.onPandaState = { [weak self] message in
+            guard let self, self.running, self.outputMode.pandaProfile != nil else { return }
+            self.updatePandaStatus(message)
         }
         receiver.onCarUIRequested = { [weak self] in
             guard let self else { return }
@@ -770,8 +770,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// Size, frame rate and codec for the next session.
     private func planDisplay() -> DisplayPlan {
         let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-        let size = TailingDisplayProfile.zeehoAE5i.preferredSize
-        return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
+        let size = TailingDisplayProfile.pandaMini.preferredSize
+        return DisplayPlan(width: size.width, height: size.height, fps: selectedPandaFrameRate.sourceFPS,
                            codec: .h264, iconWidthMM: icon)
     }
     private func reloadVisibleSettings() {
@@ -869,10 +869,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
-        zeehoCard.isHidden = false
+        pandaCard.isHidden = false
         if !running {
-            let address = usesAutomaticZeehoAddress ? "自动查找车机 IP" : "车机 IP：\(zeehoAddressField.text ?? "192.168.0.1")"
-            updateZeehoStatus("等待启动 CarPlay · \(address)")
+            let address = usesAutomaticPandaAddress ? "自动查找车机 IP" : "车机 IP：\(pandaAddressField.text ?? "192.168.0.1")"
+            updatePandaStatus("等待启动 CarPlay · \(address)")
         }
     }
     @objc private func startPictureInPicture() {
@@ -894,17 +894,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: headUnitOutput.selectedTitle), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         // 熊猫 MINI 要反控触屏：这个开关不开，onInput 为 nil，
         // 触摸即使解析成功也会被静默丢掉（日志里只剩 0x20 原文）。
-        config.zeehoHandlebarInput = true
-        config.zeehoProfile = .zeehoAE5i
-        config.zeehoFrameRate = selectedZeehoFrameRate
-        config.zeehoBitrate = selectedPandaBitrate
-        config.zeehoEncodeProfile = .baseline
-        config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
-        let typedZeehoAddress = (zeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        config.pandaHandlebarInput = true
+        config.pandaProfile = .pandaMini
+        config.pandaFrameRate = selectedPandaFrameRate
+        config.outputBitrate = selectedPandaBitrate
+        config.pandaEncodeProfile = .baseline
+        config.pandaAutomaticAddress = usesAutomaticPandaAddress
+        let typedPandaAddress = (pandaAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         // 固定 IP：空着就用熊猫车机的网关地址；关掉开关则留空，回到自动查找。
-        config.zeehoAddress = usesAutomaticZeehoAddress
+        config.pandaAddress = usesAutomaticPandaAddress
             ? ""
-            : (typedZeehoAddress.isEmpty ? "192.168.0.1" : typedZeehoAddress)
+            : (typedPandaAddress.isEmpty ? "192.168.0.1" : typedPandaAddress)
         do {
             let screen = view.window?.screen ?? UIScreen.main
             let orientation = view.window?.windowScene?.interfaceOrientation
@@ -1401,7 +1401,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
     }
     /// 主界面规格行只在熊猫档位显示。
-    fileprivate var isZeehoAE5iSelected: Bool { headUnitOutput.selectedSegmentIndex == HeadUnitOutput.zeehoAE5i.menuIndex }
+    fileprivate var isPandaMiniSelected: Bool { headUnitOutput.selectedSegmentIndex == HeadUnitOutput.pandaMini.menuIndex }
 
     private func modeChanged() {
         heading.attributedText = NSMutableAttributedString(string: CWL("熊猫 MINI"))
@@ -1424,7 +1424,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         driveControl.isEnabled = value
         transportProbeButton.isEnabled = value
         headUnitOutput.isEnabled = value
-        zeehoAddressField.isEnabled = value
+        pandaAddressField.isEnabled = value
         pandaFixedIPSwitch.isEnabled = value
     }
     @objc private func willResignActive() {
@@ -1599,28 +1599,28 @@ extension ReceiverViewController {
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
         if !defaults.bool(forKey: "didForcePandaOutputV1") {
-            defaults.set(HeadUnitOutput.zeehoAE5i.rawValue, forKey: "headUnitOutputV2")
+            defaults.set(HeadUnitOutput.pandaMini.rawValue, forKey: "headUnitOutputV2")
             defaults.set(true, forKey: "didForcePandaOutputV1")
         }
         let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
-        let migratedOutput: HeadUnitOutput = .zeehoAE5i
+        let migratedOutput: HeadUnitOutput = .pandaMini
         let restoredOutput = savedOutput.flatMap(HeadUnitOutput.init(rawValue:)) ?? migratedOutput
         // Retired output IDs stay reserved so existing preferences cannot select a different vehicle.
-        headUnitOutput.selectedSegmentIndex = HeadUnitOutput.menuOrder.firstIndex(of: restoredOutput) ?? HeadUnitOutput.zeehoAE5i.menuIndex
+        headUnitOutput.selectedSegmentIndex = HeadUnitOutput.menuOrder.firstIndex(of: restoredOutput) ?? HeadUnitOutput.pandaMini.menuIndex
         headUnitOutput.addTarget(self, action: #selector(headUnitOutputChanged), for: .valueChanged)
-        for (field, key) in [(zeehoAddressField, "zeehoAddress")] {
+        for (field, key) in [(pandaAddressField, "pandaAddress")] {
             field.text = defaults.string(forKey: key) ?? "192.168.0.1"
             field.keyboardType = .decimalPad
             field.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         }
         pandaFixedIPSwitch.isOn = defaults.object(forKey: "pandaFixedIP") as? Bool ?? true
         pandaFixedIPSwitch.addTarget(self, action: #selector(pandaFixedIPChanged), for: .valueChanged)
-        let savedPandaBitrate = ZeehoBitrate(rawValue: defaults.integer(forKey: "pandaBitrate")) ?? .auto
-        pandaBitrateControl.selectedSegmentIndex = ZeehoBitrate.allCases.firstIndex(of: savedPandaBitrate) ?? 0
+        let savedPandaBitrate = PandaBitrate(rawValue: defaults.integer(forKey: "pandaBitrate")) ?? .auto
+        pandaBitrateControl.selectedSegmentIndex = PandaBitrate.allCases.firstIndex(of: savedPandaBitrate) ?? 0
         pandaBitrateControl.addTarget(self, action: #selector(pandaQualityChanged), for: .valueChanged)
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ssidField, passwordField, channelField, zeehoAddressField].forEach {
+        [nameField, ssidField, passwordField, channelField, pandaAddressField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -1637,7 +1637,7 @@ extension ReceiverViewController {
 
     @objc private func saveHeadUnitOutput() {
         UserDefaults.standard.set(outputMode.rawValue, forKey: "headUnitOutputV2")
-        UserDefaults.standard.set(zeehoAddressField.text ?? "", forKey: "zeehoAddress")
+        UserDefaults.standard.set(pandaAddressField.text ?? "", forKey: "pandaAddress")
         refreshVideoOutputSummary()
     }
     @objc private func pandaQualityChanged() {
@@ -1774,7 +1774,7 @@ extension ReceiverViewController {
         page(CWL("画面")) { [unowned self] in
             [
                 SettingsSection(headUnitOutput.selectedTitle, [
-                    .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS"),
+                    .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedPandaFrameRate.rawValue) FPS"),
                     .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl)
                 ]),
                 SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
@@ -1977,12 +1977,12 @@ extension ReceiverViewController {
         var rows: [SettingsRow] = []
         rows.append(.info(CWL("画面规格"), "1024×496 · H.264 · 30 FPS"))
         rows.append(.control(CWL("固定车机 IP"), icon: ("network", .systemBlue), pandaFixedIPSwitch))
-        if usesAutomaticZeehoAddress {
+        if usesAutomaticPandaAddress {
             rows.append(.info("车机 IP", "连接时自动匹配，结果见日志"))
         } else {
-            rows.append(.field(CWL("车机 IP 地址"), zeehoAddressField, placeholder: "192.168.0.1"))
+            rows.append(.field(CWL("车机 IP 地址"), pandaAddressField, placeholder: "192.168.0.1"))
         }
-        rows.append(.note(zeehoStatus))
+        rows.append(.note(pandaStatus))
         return [SettingsSection("熊猫 MINI 车机（1024×496）", footer: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机上打开投屏导航。声音由 iPhone 或蓝牙输出。"), rows)]
     }
 

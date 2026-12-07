@@ -2,17 +2,17 @@ import Foundation
 import VideoToolbox
 
 /// Keeps encoding and the instrument's TCP frame requests off the CarPlay receive queue.
-final class ZeehoOutput {
-    private let queue = DispatchQueue(label: "CarWithin.zeeho", qos: .userInitiated)
+final class PandaOutput {
+    private let queue = DispatchQueue(label: "CarWithin.panda", qos: .userInitiated)
     private var session: Session?
     deinit { stop() }
 
     func start(localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-               frameRate: ZeehoFrameRate = .fps25,
-               bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
+               frameRate: PandaFrameRate = .fps25,
+               bitrateOverride: Int? = nil, encodeProfile: PandaEncodeProfile = .baseline,
                sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
-               onLog: @escaping (String) -> Void, onInput: ((ZeehoInputEvent) -> Void)? = nil,
+               onLog: @escaping (String) -> Void, onInput: ((PandaInputEvent) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -65,8 +65,8 @@ final class ZeehoOutput {
         private let targetIP: String
         private let profile: TailingDisplayProfile
         private let phone: TailingPhoneInfo
-        private let onInput: ((ZeehoInputEvent) -> Void)?
-        private let frameRate: ZeehoFrameRate
+        private let onInput: ((PandaInputEvent) -> Void)?
+        private let frameRate: PandaFrameRate
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
         private let prioritizeQuality: Bool
@@ -94,11 +94,11 @@ final class ZeehoOutput {
         private var directFailures = 0
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-             frameRate: ZeehoFrameRate,
+             frameRate: PandaFrameRate,
              sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             onInput: ((ZeehoInputEvent) -> Void)?, requestKeyframe: @escaping () -> Void) {
+             onInput: ((PandaInputEvent) -> Void)?, requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.frameRate = frameRate
             self.sourceSize = sourceSize
@@ -154,7 +154,7 @@ final class ZeehoOutput {
         private func makeConnection() -> TailingConnection {
             var target = targetIP
             if target.isEmpty, directFailures < 6,
-               let cached = UserDefaults.standard.string(forKey: "zeehoLastGoodIP"), !cached.isEmpty {
+               let cached = UserDefaults.standard.string(forKey: "pandaLastGoodIP"), !cached.isEmpty {
                 target = cached
                 onLog(CWL("车机重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
             }

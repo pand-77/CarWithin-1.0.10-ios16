@@ -35,7 +35,7 @@ final class TailingConnection: @unchecked Sendable {
     private let ports: TailingPorts
     private let identityProvider: () throws -> TailingIdentity
     private let log: (String) -> Void
-    private let onInput: ((ZeehoInputEvent) -> Void)?
+    private let onInput: ((PandaInputEvent) -> Void)?
     private let condition = NSCondition()
     private var resources: [TailingSocket] = []
     private var timers: [DispatchSourceTimer] = []
@@ -54,7 +54,7 @@ final class TailingConnection: @unchecked Sendable {
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
-         onInput: ((ZeehoInputEvent) -> Void)? = nil,
+         onInput: ((PandaInputEvent) -> Void)? = nil,
          log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = targetIP; self.profile = profile; self.phone = phone
         self.ports = ports; self.identityProvider = identityProvider; self.onInput = onInput
@@ -71,7 +71,7 @@ final class TailingConnection: @unchecked Sendable {
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
             targetIP = discovered.address
-            UserDefaults.standard.set(targetIP, forKey: "zeehoLastGoodIP")
+            UserDefaults.standard.set(targetIP, forKey: "pandaLastGoodIP")
             discoveredSocket = discovered.socket
             log("车机发现车机候选地址 \(targetIP)，正在验证 PXC 投屏请求")
         }
@@ -118,7 +118,7 @@ final class TailingConnection: @unchecked Sendable {
                   try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
                 throw TailingError.protocolFailure(CWL("车机未接受 iOS 投屏请求"))
             }
-            UserDefaults.standard.set(targetIP, forKey: "zeehoLastGoodIP")
+            UserDefaults.standard.set(targetIP, forKey: "pandaLastGoodIP")
         }
         let deadline = Date().addingTimeInterval(20)
         condition.lock()
@@ -316,10 +316,10 @@ final class TailingConnection: @unchecked Sendable {
                 log(CWL("车机收到序列号校验请求，等待车机继续媒体协商"))
             case 0x10350 where onInput != nil:
                 // 车机把件按键：{"code":ECBtnCode,"type":ECBtnEventType}；不确认时车机会重发。
-                if let button = ZeehoInputParsing.parseButton(request.payload) {
+                if let button = PandaInputParsing.parseButton(request.payload) {
                     log(String(format: CWL("车机按键 %@（0x%04X），事件 %@"),
-                               ZeehoButtonCode.name(button.code), button.code,
-                               ZeehoKeyEventType.name(button.type)))
+                               PandaButtonCode.name(button.code), button.code,
+                               PandaKeyEventType.name(button.type)))
                     onInput?(.button(code: button.code, type: button.type))
                 } else {
                     logInput("车机按键 0x10350", request.payload)
@@ -379,7 +379,7 @@ final class TailingConnection: @unchecked Sendable {
                 }
                 continue
             default:
-                if let acknowledgement = try TailingProtocol.zeehoExtensionReply(to: request, profile: profile) {
+                if let acknowledgement = try TailingProtocol.pandaExtensionReply(to: request, profile: profile) {
                     try socket.write(acknowledgement)
                     log(String(format: "车机扩展通知 0x%08x（%d 字节），已回复 0x%08x 接收确认",
                                request.command, request.payload.count, request.command + 1))
@@ -411,7 +411,7 @@ final class TailingConnection: @unchecked Sendable {
                 try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
                 try socket.write(TailingProtocol.control(0x20050, identifier: 4))
                 try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
-                try startZeehoMirror(socket)
+                try startPandaMirror(socket)
                 startHeartbeat(socket)
                 log("能力与投屏通知已发送完毕（0x204c0 / 0x20020 / 0x20030 / 0x20050 / 0x205a0 / 0x20590）")
             }
@@ -432,7 +432,7 @@ final class TailingConnection: @unchecked Sendable {
         try socket.write(TailingProtocol.control(command, identifier: identifier, payload: TailingProtocol.json(object)))
     }
 
-    private func startZeehoMirror(_ socket: TailingSocket) throws {
+    private func startPandaMirror(_ socket: TailingSocket) throws {
         condition.lock()
         defer { condition.unlock() }
         try checkLocked()
@@ -528,7 +528,7 @@ final class TailingConnection: @unchecked Sendable {
             case 0x20:
                 logInput("反控触摸 0x20", request.payload)
                 // 车机屏触摸走辅助通道 0x20：type(u16) x(u16) y(u16) slot(u16)。
-                if let touch = ZeehoInputParsing.parseTouch(request.payload) {
+                if let touch = PandaInputParsing.parseTouch(request.payload) {
                     onInput?(.touch(x: touch.x, y: touch.y, slot: touch.slot, down: touch.down))
                 } else {
                     log("反控触摸 0x20 载荷无法解析，已忽略")

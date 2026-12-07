@@ -4,7 +4,7 @@ import Darwin
 #endif
 
 enum TailingDiscovery {
-    static let savedAddressKey = "zeehoLastDiscoveredAddress"
+    static let savedAddressKey = "pandaLastDiscoveredAddress"
 
     static func candidates(localIP: String, netmask: String, previousIP: String?) -> [String] {
         guard let ip = number(localIP), let mask = number(netmask), mask > 0,

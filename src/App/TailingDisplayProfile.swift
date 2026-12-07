@@ -1,6 +1,6 @@
 import Foundation
 
-enum ZeehoFrameRate: Int, CaseIterable, Sendable {
+enum PandaFrameRate: Int, CaseIterable, Sendable {
     case fps25 = 25
     case fps30 = 30
     /// 贴着车机拉帧上限跑的两档：波动比「目标 60、实际 40–55」更均匀。
@@ -13,7 +13,7 @@ enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     var bitrate: Int { 2_500_000 * rawValue / 25 }
 }
 
-enum ZeehoCanvas: Int, CaseIterable, Sendable {
+enum PandaCanvas: Int, CaseIterable, Sendable {
     case wide = 0, compatible = 1
     var title: String { self == .wide ? "全宽 1600×770" : "兼容 800×480" }
     var size: InstrumentFrameSize {
@@ -23,7 +23,7 @@ enum ZeehoCanvas: Int, CaseIterable, Sendable {
 
 /// 车机输出的编码码率。自动档按 profile 的像素倍率从 2.5 Mbit/s 起算并随帧率放大；
 /// 手动档直接给定值。码率越高越清晰，也越吃车机 Wi-Fi 和解码能力。
-enum ZeehoBitrate: Int, CaseIterable, Sendable {
+enum PandaBitrate: Int, CaseIterable, Sendable {
     case auto = 0, m2 = 2, m3 = 3, m12 = 12, m15 = 15, m18 = 18, m24 = 24, m30 = 30
 
     var title: String { self == .auto ? CWL("自动（随帧率）") : "\(rawValue) Mbit/s" }
@@ -31,7 +31,7 @@ enum ZeehoBitrate: Int, CaseIterable, Sendable {
 }
 
 /// H.264 编码档位。Main 允许 CABAC，同码率下文字更干净；极个别老解码器只认 Baseline。
-enum ZeehoEncodeProfile: Int, CaseIterable, Sendable {
+enum PandaEncodeProfile: Int, CaseIterable, Sendable {
     case baseline = 0, main = 1
 
     var title: String { self == .baseline ? CWL("Baseline（兼容）") : CWL("Main（更清晰）") }
@@ -47,7 +47,7 @@ struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
 enum TailingDisplayProfile: Equatable, Sendable {
     /// 熊猫 MINI 车机（HUName EC-GJ-6858，亿连/YL 家族）：媒体身份握手时上报面板 1024×500，
     /// 官方 App 实发 1024×496。画布取 1024×496：源与编码输出等值，不缩放、四周不留黑边。
-    case zeehoAE5i
+    case pandaMini
 
     /// CarPlay starts producing frames before the instrument reports its media dimensions.
     var preferredSize: InstrumentFrameSize { InstrumentFrameSize(width: 1024, height: 496) }
