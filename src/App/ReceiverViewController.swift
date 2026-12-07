@@ -119,6 +119,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var stackTrailing: NSLayoutConstraint?
     private weak var previewCardView: UIView?
     private weak var metricsRowView: UIStackView?
+    /// 三列数据卡的三块数值：建界面时写过一次，之后换档位要能刷新，不能只靠重启 App。
+    private var metricValueLabels: [UILabel] = []
     private weak var runStatusBarView: UIView?
     private weak var heroCardView: UIStackView?
     private weak var bottomBarView: UIStackView?
@@ -544,6 +546,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             value.text = ["1024×496", "30 FPS", bitrateLabelText()][index]
             value.font = .systemFont(ofSize: 20, weight: .semibold); value.textColor = .label
             value.adjustsFontSizeToFitWidth = true; value.minimumScaleFactor = 0.55
+            if metricValueLabels.count == index { metricValueLabels.append(value) }
             let tile = UIStackView(arrangedSubviews: [name, value])
             tile.axis = .vertical; tile.spacing = 4; tile.alignment = .leading
             tile.isLayoutMarginsRelativeArrangement = true
@@ -876,6 +879,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: return "\(selectedPandaBitrate.rawValue) Mbps"
         }
     }
+    /// 三列数据要跟着改：建界面时写死的那次之后就没有刷新入口了，
+    /// 所以换档位、进投屏态、启动完成都要再写一遍，不能再让人看到旧值。
+    private func refreshMetricValues() {
+        guard metricValueLabels.count == 3 else { return }
+        let plan = running ? (liveDisplay ?? planDisplay()) : planDisplay()
+        metricValueLabels[0].text = "\(plan.width)×\(plan.height)"
+        metricValueLabels[1].text = "\(plan.fps) FPS"
+        metricValueLabels[2].text = bitrateLabelText()
+    }
 
     /// 对照概念稿：未连接 = 车辆卡 + 启动按钮；连接后切成预览 + 数据 + 状态 + 停止。
     /// 按钮文案与配色只在这里决定，别处不许直接 setTitle，避免两处互相覆盖。
@@ -904,6 +916,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         previewCardView?.isHidden = !live
         if live { inlineVideoContainer.isHidden = false }
         metricsRowView?.isHidden = !live
+        refreshMetricValues()
         runStatusBarView?.isHidden = !live
         heroCardView?.isHidden = live
         bottomBarView?.isHidden = live
@@ -1404,6 +1417,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
                                   codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
+        refreshMetricValues()
         updateVideoAspect()
         guard saveSettings(config) else { stopVehicleProjection(); return }
         sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
@@ -1607,6 +1621,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         driveControl.isEnabled = value
         transportProbeButton.isEnabled = value
         headUnitOutput.isEnabled = value
+        // 码率与编码档位只影响下一轮会话：投屏中直接锁住，比点了没反应更诚实。
+        pandaBitrateControl.isEnabled = value
+        pandaProfileControl.isEnabled = value
         pandaAddressField.isEnabled = value
         pandaFixedIPSwitch.isEnabled = value
     }
@@ -1823,12 +1840,14 @@ extension ReceiverViewController {
         guard !running else { return }
         UserDefaults.standard.set(selectedPandaBitrate.rawValue, forKey: "pandaBitrate")
         refreshVideoOutputSummary()
+        refreshMetricValues()
         reloadVisibleSettings()
     }
     @objc private func pandaProfileChanged() {
         guard !running else { return }
         UserDefaults.standard.set(selectedPandaProfile.rawValue, forKey: "pandaEncodeProfile")
         refreshVideoOutputSummary()
+        refreshMetricValues()
         reloadVisibleSettings()
     }
     @objc private func pandaFixedIPChanged() {
@@ -1958,7 +1977,7 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面")) { [unowned self] in
             [
-                SettingsSection(headUnitOutput.selectedTitle, footer: CWL("自动码率随帧率算：30 FPS 约 4.5 Mbit/s，文字偏紧时可手动选 6 或 8。Main 用 CABAC，同码率比 Baseline 更锐；车机画面若黑屏或花屏，切回 Baseline。运行中改档位要停止后重新开始才生效。"), [
+                SettingsSection(headUnitOutput.selectedTitle, footer: CWL("自动码率随帧率算：30 FPS 约 4.5 Mbit/s，文字偏紧时可手动选 6 或 8。Main 用 CABAC，同码率比 Baseline 更锐；车机画面若黑屏或花屏，切回 Baseline。这两项只影响下一轮会话，投屏中会锁定，停止后改。"), [
                     .info(CWL("车机画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedPandaFrameRate.rawValue) FPS"),
                     .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl),
                     .control(CWL("编码档位"), icon: ("square.stack.3d.up.fill", .systemBlue), pandaProfileControl)
