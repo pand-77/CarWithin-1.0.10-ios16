@@ -2,7 +2,7 @@
 """从 identity/*.b64 还原 CarPlay 身份文件到 App/BundledIdentity/。
 
 没有这三份文件也能编译，但本机 CarPlay 起不来，所以构建前必须放好。
-身份放好后顺带跑一次 panda_final_fix.py（补 return、清 BMS 叠加死代码、Release 切 -Osize）。
+身份放好后按顺序跑 tools/panda_*.py 收尾脚本（补 return、清死代码、删无关功能、Release 切 -Osize）。
 用法: python3 tools/stage_identity.py <src_dir>
 """
 import base64
@@ -26,10 +26,11 @@ def main() -> int:
         raw = base64.b64decode("".join((repo / f"{name}.b64").read_text(encoding="ascii").split()))
         (dst / name).write_bytes(raw)
         print(f"{name}: {len(raw)} bytes")
-    fix = here / "panda_final_fix.py"
-    if fix.exists():
-        print("—— 收尾修正 ——")
-        subprocess.run([sys.executable, str(fix), str(src)], check=True)
+    for hook in ("panda_final_fix.py", "panda_cut_updates.py"):
+        hook_path = here / hook
+        if hook_path.exists():
+            print(f"—— 收尾：{hook} ——")
+            subprocess.run([sys.executable, str(hook_path), str(src)], check=True)
     return 0
 
 
