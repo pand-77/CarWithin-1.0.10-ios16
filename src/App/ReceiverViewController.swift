@@ -150,6 +150,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var modeWrapView: UIView?
     private weak var bottomBarView: UIStackView?
     private let capLabel = UILabel()
+    private weak var launchStack: UIStackView?
+    private var compactStartWidth: NSLayoutConstraint?
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
@@ -376,7 +378,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
-        heading.font = .systemFont(ofSize: 22, weight: .bold)
+        heading.font = .systemFont(ofSize: 26, weight: .bold)
         heading.numberOfLines = 1
         heading.adjustsFontSizeToFitWidth = true
         heading.minimumScaleFactor = 0.7
@@ -512,6 +514,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         capLabel.text = CWL("等待启动 · 自动查找车机 IP")
         capLabel.font = .systemFont(ofSize: 12.5); capLabel.textColor = .secondaryLabel; capLabel.textAlignment = .center
         let launch = UIStackView(arrangedSubviews: [startButton, capLabel])
+        launchStack = launch
         launch.axis = .vertical; launch.spacing = 10
         stack.insertArrangedSubview(conn, at: 1)
         stack.insertArrangedSubview(stats, at: 2)
@@ -606,6 +609,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         previewHeader.translatesAutoresizingMaskIntoConstraints = false
         previewCard.addSubview(previewHeader)
         inlineVideoContainer.backgroundColor = .black
+        inlineVideoContainer.layer.borderWidth = 1
+        inlineVideoContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         inlineVideoContainer.layer.cornerRadius = 12; inlineVideoContainer.layer.cornerCurve = .continuous
         inlineVideoContainer.clipsToBounds = true
         inlineVideoContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -621,16 +626,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         let metricTiles = [CWL("分辨率"), CWL("帧率"), CWL("码率")].enumerated().map { index, title -> UIView in
             let name = UILabel(); name.text = title
-            name.font = .systemFont(ofSize: 10.5); name.textColor = .secondaryLabel
+            name.font = .systemFont(ofSize: 12); name.textColor = .secondaryLabel
             let value = UILabel()
-            value.text = ["1024×496", "30 FPS", selectedPandaBitrate.title][index]
-            value.font = .systemFont(ofSize: 15, weight: .semibold); value.textColor = .label
+            value.text = ["1024×496", "30 FPS", bitrateLabelText()][index]
+            value.font = .systemFont(ofSize: 20, weight: .semibold); value.textColor = .label
             value.adjustsFontSizeToFitWidth = true; value.minimumScaleFactor = 0.55
             let tile = UIStackView(arrangedSubviews: [name, value])
             tile.axis = .vertical; tile.spacing = 4; tile.alignment = .leading
             tile.isLayoutMarginsRelativeArrangement = true
-            tile.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
-            tile.backgroundColor = .secondarySystemGroupedBackground
+            tile.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)
+            tile.backgroundColor = UIColor { trait in
+                trait.userInterfaceStyle == .dark ? UIColor.tertiarySystemGroupedBackground : UIColor(white: 0.965, alpha: 1)
+            }
             tile.layer.cornerRadius = 16; tile.layer.cornerCurve = .continuous
             return tile
         }
@@ -650,15 +657,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         barLabel.font = .systemFont(ofSize: 13, weight: .medium)
         barLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         barLabel.textColor = Self.pandaBrandBlue
-        let barRow = UIStackView(arrangedSubviews: [barDot, barLabel, UIView()])
+        let barRow = UIStackView(arrangedSubviews: [barDot, barLabel])
         barRow.axis = .horizontal; barRow.alignment = .center; barRow.spacing = 8
         barRow.translatesAutoresizingMaskIntoConstraints = false
         runStatusBar.addSubview(barRow)
         NSLayoutConstraint.activate([
             barRow.topAnchor.constraint(equalTo: runStatusBar.topAnchor, constant: 11),
             barRow.bottomAnchor.constraint(equalTo: runStatusBar.bottomAnchor, constant: -11),
-            barRow.leadingAnchor.constraint(equalTo: runStatusBar.leadingAnchor, constant: 14),
-            barRow.trailingAnchor.constraint(equalTo: runStatusBar.trailingAnchor, constant: -14)
+            barRow.centerXAnchor.constraint(equalTo: runStatusBar.centerXAnchor)
         ])
         previewCardView = previewCard
         metricsRowView = metricsRow
@@ -694,6 +700,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
         transportProbeButton.addTarget(self, action: #selector(testSameDeviceTransport), for: .touchUpInside)
         stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false
+        let compact = startButton.widthAnchor.constraint(equalTo: stack.widthAnchor, multiplier: 0.56)
+        compact.priority = UILayoutPriority(999)
+        compact.isActive = false
+        compactStartWidth = compact
         let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
         scroll.panGestureRecognizer.require(toFail: videoSurface.touchOwnershipGestureRecognizer)
@@ -887,9 +897,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.priority = .required
         videoHeight.isActive = true
     }
+    private func bitrateLabelText() -> String {
+        switch selectedPandaBitrate {
+        case .auto: return "4.5 Mbps"
+        default: return "\(selectedPandaBitrate.rawValue) Mbps"
+        }
+    }
+
     /// 对照概念稿：未连接 = 车辆卡 + 连接卡 + 三列卡 + 启动按钮；连接后切成预览 + 数据 + 状态 + 停止。
     private func applyLayoutMode() {
         let live = running
+        navigationController?.navigationBar.prefersLargeTitles = live
+        navigationItem.largeTitleDisplayMode = live ? .always : .never
+        compactStartWidth?.isActive = live
+        launchStack?.alignment = live ? .center : .fill
         previewCardView?.isHidden = !live
         metricsRowView?.isHidden = !live
         runStatusBarView?.isHidden = !live
@@ -904,6 +925,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         var config: UIButton.Configuration = live ? .bordered() : .filled()
         if live {
+            config.background.backgroundColor = .systemBackground
             config.background.strokeColor = .systemRed
             config.background.strokeWidth = 1.5
             config.baseForegroundColor = .systemRed
