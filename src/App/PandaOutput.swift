@@ -141,9 +141,12 @@ final class PandaOutput {
                         connection.close()
                         // 半连接（车机只连了 10711）实测全部发生在断链后 1~4 秒内连续重连时，
                         // 给车机 1.2 秒释放旧会话再重新监听，第二次起 2 秒封顶。
-                        // 首轮只让 0.6 秒：车机主动发过停止投屏时旧会话已干净关闭，
-                        // 用户快速点回来（1 秒内）也能赶上监听。连续抖动仍按 0.4 + 0.8n 递增退避。
-                        let backoff = attempt <= 1 ? 0.6 : min(0.4 + 0.8 * Double(attempt), 2.0)
+                        // 退避不再等 1.2 秒：车机主动发过停止投屏时旧会话已干净关闭，
+                        // 端口越早重新监听，用户快速点回来才越可能一次连上。
+                        // 极短退避的代价是万一撞上半连接，靠 start() 里 6 秒的 10710 看门狗兜底重来。
+                        // attempt 在 catch 里已经先 +1，所以这里首轮就是 0.05 秒。
+                        let backoff = min(0.05 * Double(attempt), 0.3)
+                        onLog(String(format: CWL("退避 %.0f ms 后重新监听车机端口"), backoff * 1000))
                         Thread.sleep(forTimeInterval: backoff)
                         connection = makeConnection()
                     }

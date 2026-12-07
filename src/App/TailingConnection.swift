@@ -56,6 +56,10 @@ final class TailingConnection: @unchecked Sendable {
         do { try socket.write(TailingProtocol.control(0x70000000)) }
         catch { log(CWL("补发会话保活失败：{1}", [String(describing: error.localizedDescription)])) }
     }
+    private var heartbeatIdentifier: UInt32 = 7
+    private var heartbeatFastUntil: Double = 0
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var heartbeatFastLogged = false
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
@@ -475,17 +479,37 @@ final class TailingConnection: @unchecked Sendable {
     private func startHeartbeat(_ socket: TailingSocket) {
         // iOS 成功抓包中同屏状态只在启动时发送，反向连接随后用 0x70000000 保活。
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.carwithin.tailing.status"))
-        var identifier: UInt32 = 7
-        // 车机是收到本机第一帧保活（0x70000000）之后才回连媒体/视频通道的：
-        // 实测 16 轮全是「保活 +2.00 s → 车机回 0x70000001 → +0.25~0.45 s 回连 10711」。
-        // 首帧保活原来排在 +2 秒，等于白等两个周期；提前到 +0.15 秒，回连从 3.1 秒压到 1 秒级。
-        timer.schedule(deadline: .now() + 0.15, repeating: 2)
+        // 车机是收到本机保活（0x70000000）之后才回连媒体/视频通道的：
+        // 实测全是「保活 → 车机回 0x70000001 → +0.08~0.45 s 回连 10711」。
+        // 但它只认自己那个 2 秒节拍：媒体就绪（0x10610）常比上一拍晚几十毫秒，那一拍就白发，
+        // 下一次要等满 2 秒。所以这里按通道状态分两档：10711/10710 还没全连上时 0.25 秒一拍，
+        // 全连上（或快速档超时 4 秒）后回落 2 秒，避免长会话里一直高频吵车机。
+        heartbeatIdentifier = 7
+        heartbeatFastLogged = false
+        heartbeatFastUntil = ProcessInfo.processInfo.systemUptime + 4
+        condition.lock(); heartbeatTimer = timer; condition.unlock()
+        timer.schedule(deadline: .now() + 0.1)
         timer.setEventHandler { [weak self, weak socket] in
             guard let self, let socket else { return }
+            self.condition.lock()
+            let stopped = self.closed
+            let ready = self.mediaStarted && self.video != nil
+            self.condition.unlock()
+            guard !stopped else { return }
             do {
-                try socket.write(TailingProtocol.control(0x70000000, identifier: identifier))
-                identifier &+= 1
-            } catch { self.fail(TailingError.channel(CWL("发送会话保活"), error)) }
+                try socket.write(TailingProtocol.control(0x70000000, identifier: self.heartbeatIdentifier))
+                self.heartbeatIdentifier &+= 1
+            } catch {
+                self.fail(TailingError.channel(CWL("发送会话保活"), error))
+                return
+            }
+            let fast = !ready && ProcessInfo.processInfo.systemUptime < self.heartbeatFastUntil
+            if fast != self.heartbeatFastLogged {
+                self.heartbeatFastLogged = fast
+                self.log(fast ? CWL("会话保活进入快速档：0.25 秒一拍，等 10711/10710 回连")
+                              : CWL("会话保活回落 2 秒节奏"))
+            }
+            self.heartbeatTimer?.schedule(deadline: .now() + (fast ? 0.25 : 2))
         }
         condition.lock()
         let stopped = closed
