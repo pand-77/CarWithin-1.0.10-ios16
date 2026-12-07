@@ -36,6 +36,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
+    /// 用户亲手按停后置位：自动重连流程看到它就必须收手，否则会自己把投屏又拉起来。
+    private var userStopped = false
+    private var lastToggleAt: TimeInterval = 0
     private var networkRestartCount = 0
     private var localStartupID: UUID?
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
@@ -101,36 +104,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let startButton = UIButton(type: .system)
     static let pandaBrandBlue = UIColor(red: 0.10, green: 0.42, blue: 0.96, alpha: 1)
 
-    // panda-row
-    private static func pandaRow(_ symbol: String, _ tint: UIColor, _ title: String, _ value: String) -> UIView {
-        let ic = UIImageView(image: UIImage(systemName: symbol))
-        ic.tintColor = tint; ic.contentMode = .scaleAspectFit; ic.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 22), ic.heightAnchor.constraint(equalToConstant: 22)])
-        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 16, weight: .semibold)
-        let v = UILabel(); v.text = value; v.font = .systemFont(ofSize: 15); v.textColor = .secondaryLabel; v.textAlignment = .right
-        let sp = UIView(); sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let ch = UIImageView(image: UIImage(systemName: "chevron.right")) // panda-chev
-        ch.tintColor = .tertiaryLabel; ch.contentMode = .scaleAspectFit
-        let r = UIStackView(arrangedSubviews: [ic, n, sp, v, ch])
-        r.axis = .horizontal; r.alignment = .center; r.spacing = 12
-        r.isLayoutMarginsRelativeArrangement = true
-        r.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 13, leading: 16, bottom: 13, trailing: 16)
-        return r
-    }
-
-    // panda-tile
-    private static func pandaTile(_ symbol: String, _ tint: UIColor, _ title: String, _ sub_: String) -> UIView {
-        let ic = UIImageView(image: UIImage(systemName: symbol))
-        ic.tintColor = .white; ic.backgroundColor = tint; ic.contentMode = .center
-        ic.layer.cornerRadius = 12; ic.layer.cornerCurve = .continuous
-        ic.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 24), ic.heightAnchor.constraint(equalToConstant: 24)])
-        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        let sub = UILabel(); sub.text = sub_; sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabel; sub.numberOfLines = 0
-        let t = UIStackView(arrangedSubviews: [ic, n, sub])
-        t.axis = .vertical; t.alignment = .leading; t.spacing = 5
-        return t
-    }
     private let heading = UILabel()
     private let explanation = UILabel()
     private let statusLabel = UILabel()
@@ -142,12 +115,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
     private let previewCornerOverlay = UIView()
+    private var stackLeading: NSLayoutConstraint?
+    private var stackTrailing: NSLayoutConstraint?
     private weak var previewCardView: UIView?
     private weak var metricsRowView: UIStackView?
     private weak var runStatusBarView: UIView?
     private weak var heroCardView: UIStackView?
-    private weak var connCardView: UIStackView?
-    private weak var statsCardView: UIStackView?
     private weak var modeWrapView: UIView?
     private weak var bottomBarView: UIStackView?
     private let capLabel = UILabel()
@@ -247,6 +220,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard !running, !waitingForNetwork else { return }
             if presentedViewController != nil { dismiss(animated: false) }
             modeChanged()
+            lastToggleAt = 0   // 命令入口不是双击，别被人工防抖吞掉
             toggleReceiver()
             if !running, !waitingForNetwork { endProjectionActivity() }
         case .stop:
@@ -347,7 +321,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             testSameDeviceTransport()
         } else if !launchedTransportTest, ProcessInfo.processInfo.arguments.contains("--test-local-transport") {
             launchedTransportTest = true
-            modeChanged(); toggleReceiver()
+            modeChanged(); lastToggleAt = 0; toggleReceiver()
         } else if !launchedTransportTest, let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--open-settings") {
             // Screenshots: --open-settings [display|screens|wifi|presets|vehicle|sound|output|web|log|lab|about|usage]
             launchedTransportTest = true
@@ -487,29 +461,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         detailCard.backgroundColor = .secondarySystemGroupedBackground
         detailCard.layer.cornerRadius = 24; detailCard.layer.cornerCurve = .continuous
 
-        // panda-cards
-        let conn = UIStackView(arrangedSubviews: [
-            Self.pandaRow("wifi", Self.pandaBrandBlue, CWL("Wi-Fi 预设"), WiFiPresetStore.selected()?.ssid ?? CWL("GEELY_777777")),
-            Self.pandaRow("steeringwheel", .label, CWL("当前输出"), CWL("熊猫"))
-        ])
-        let sep = UIView() // panda-sep
-        sep.backgroundColor = .separator
-        sep.translatesAutoresizingMaskIntoConstraints = false
-        sep.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        conn.axis = .vertical; conn.spacing = 0
-        conn.insertArrangedSubview(sep, at: 1)
-        conn.backgroundColor = .secondarySystemGroupedBackground
-        conn.layer.cornerRadius = 20; conn.layer.cornerCurve = .continuous
-        let stats = UIStackView(arrangedSubviews: [
-            Self.pandaTile("leaf.fill", .systemGreen, CWL("低碳出行"), CWL("节能 · 环保")),
-            Self.pandaTile("location.fill", .systemOrange, CWL("车辆定位"), CWL("查看车辆位置")),
-            Self.pandaTile("car.fill", Self.pandaBrandBlue, CWL("车辆状态"), CWL("电量 · 里程"))
-        ])
-        stats.axis = .horizontal; stats.distribution = .fillEqually; stats.alignment = .top; stats.spacing = 12
-        stats.isLayoutMarginsRelativeArrangement = true
-        stats.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)
-        stats.backgroundColor = .secondarySystemGroupedBackground
-        stats.layer.cornerRadius = 20; stats.layer.cornerCurve = .continuous
+        // 概念稿的 Wi-Fi 预设 / 当前输出 / 三列状态卡没有任何数据与交互，已删除；
+        // Wi-Fi 名并入启动按钮下的提示行。
         heroStack.removeArrangedSubview(startButton)
         startButton.removeFromSuperview()
         capLabel.text = CWL("等待启动 · 自动查找车机 IP")
@@ -517,9 +470,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let launch = UIStackView(arrangedSubviews: [startButton, capLabel])
         launchStack = launch
         launch.axis = .vertical; launch.spacing = 10
-        stack.insertArrangedSubview(conn, at: 1)
-        stack.insertArrangedSubview(stats, at: 2)
-        stack.insertArrangedSubview(launch, at: 3)
+        stack.insertArrangedSubview(launch, at: 1)
 
         // 概念稿的三段：输出方式切换 + 底部声音/日志条
         // 概念稿是胶囊分段：外层浅灰胶囊，选中段蓝色胶囊。
@@ -570,7 +521,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             androidSegment.bottomAnchor.constraint(equalTo: modePill.bottomAnchor, constant: -4)
         ])
         modeWrapView = modeWrap
-        stack.insertArrangedSubview(modeWrap, at: 4)
+        stack.insertArrangedSubview(modeWrap, at: 2)
 
         var soundConfig = UIButton.Configuration.plain()
         soundConfig.title = CWL("声音：") + audioRouteDescription
@@ -605,7 +556,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bottomBar.isLayoutMarginsRelativeArrangement = true
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         bottomBarView = bottomBar
-        stack.insertArrangedSubview(bottomBar, at: 5)
+        stack.insertArrangedSubview(bottomBar, at: 3)
 
         configureConnectionCard(pandaCard, title: "熊猫 MINI 车机", symbol: "scooter", color: .systemBlue,
             instructions: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机 APP 打开车机投屏导航。车机出画后立刻切回或划掉车机 APP。"), status: pandaCardStatus)
@@ -658,8 +609,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         inlineVideoContainer.addSubview(previewCornerOverlay)
         let coverRadius: CGFloat = 12
         let coverFill = previewCard.backgroundColor ?? .black
-        let covers: [(CGFloat, CGFloat)] = [(coverRadius, coverRadius), (0, coverRadius),
-                                            (coverRadius, 0), (0, 0)]
+        // 每个角块的内角圆点，取决于块贴在容器的哪个角（块局部坐标）。
+        let covers: [(CGFloat, CGFloat)] = [(0, 0), (coverRadius, 0),
+                                            (0, coverRadius), (coverRadius, coverRadius)]
         let coverAnchors: [(NSLayoutConstraint.Attribute, NSLayoutConstraint.Attribute)] = [
             (.leading, .top), (.trailing, .top), (.leading, .bottom), (.trailing, .bottom)
         ]
@@ -688,13 +640,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ])
         }
         NSLayoutConstraint.activate([
-            previewHeader.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 16),
-            previewHeader.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 18),
-            previewHeader.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -18),
-            inlineVideoContainer.topAnchor.constraint(equalTo: previewHeader.bottomAnchor, constant: 12),
-            inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 14),
-            inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -14),
-            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -14),
+            previewHeader.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 14),
+            previewHeader.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 14),
+            previewHeader.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -14),
+            inlineVideoContainer.topAnchor.constraint(equalTo: previewHeader.bottomAnchor, constant: 10),
+            inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 10),
+            inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -10),
+            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -10),
             previewCornerOverlay.topAnchor.constraint(equalTo: inlineVideoContainer.topAnchor),
             previewCornerOverlay.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
             previewCornerOverlay.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
@@ -749,12 +701,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         metricsRowView = metricsRow
         runStatusBarView = runStatusBar
         heroCardView = heroStack
-        connCardView = conn
-        statsCardView = stats
-        stack.insertArrangedSubview(previewCard, at: 4)
-        stack.insertArrangedSubview(metricsRow, at: 7)
-        stack.insertArrangedSubview(runStatusBar, at: 8)
-        stack.insertArrangedSubview(startupHint, at: 9)
+        stack.insertArrangedSubview(previewCard, at: 2)
+        stack.insertArrangedSubview(metricsRow, at: 5)
+        stack.insertArrangedSubview(runStatusBar, at: 6)
+        stack.insertArrangedSubview(startupHint, at: 7)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fill; videoActions.spacing = 10
         var fullscreenConfig = UIButton.Configuration.filled()
@@ -781,12 +731,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
-        stack.insertArrangedSubview(videoActions, at: 5)
+        stack.insertArrangedSubview(videoActions, at: 3)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.addArrangedSubview(pictureInPictureButton)
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
-        stack.insertArrangedSubview(controlBar, at: 6)
+        stack.insertArrangedSubview(controlBar, at: 4)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -800,14 +750,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         scroll.keyboardDismissMode = .interactive
         scroll.panGestureRecognizer.require(toFail: videoSurface.touchOwnershipGestureRecognizer)
         view.addSubview(scroll); scroll.addSubview(stack)
+        let sLeading = stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24)
+        let sTrailing = stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24)
+        stackLeading = sLeading; stackTrailing = sTrailing
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             // 左右 required 贴边：内容再窄也不会把整列挤成一条。
-            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24)
+            sLeading, sTrailing
         ])
         // 首屏就把画面层装进内嵌容器：只有全屏退出时才会走 restore，否则内嵌永远是空的。
         applyLayoutMode()
@@ -1015,20 +967,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    /// 对照概念稿：未连接 = 车辆卡 + 连接卡 + 三列卡 + 启动按钮；连接后切成预览 + 数据 + 状态 + 停止。
+    /// 对照概念稿：未连接 = 车辆卡 + 启动按钮；连接后切成预览 + 数据 + 状态 + 停止。
+    /// 按钮文案与配色只在这里决定，别处不许直接 setTitle，避免两处互相覆盖。
     private func applyLayoutMode() {
         let live = running
+        let waiting = !live && waitingForNetwork
         navigationController?.navigationBar.prefersLargeTitles = live
         navigationItem.largeTitleDisplayMode = live ? .always : .never
         compactStartWidth?.isActive = live
         launchStack?.alignment = live ? .center : .fill
         if !live { inlinePreviewWatchdog?.cancel() }
+        stackLeading?.constant = live ? 16 : 24
+        stackTrailing?.constant = live ? -16 : -24
         if let launch = launchStack, let host = launch.superview as? UIStackView {
-            host.removeArrangedSubview(launch)
-            if live {
+            let isLast = host.arrangedSubviews.last === launch
+            let index = host.arrangedSubviews.firstIndex(of: launch) ?? -1
+            if live, !isLast {
+                host.removeArrangedSubview(launch)
                 host.addArrangedSubview(launch) // 概念稿：停止投屏在状态条下面
-            } else {
-                host.insertArrangedSubview(launch, at: min(3, host.arrangedSubviews.count))
+            } else if !live, index != 1 {
+                host.removeArrangedSubview(launch)
+                host.insertArrangedSubview(launch, at: min(1, host.arrangedSubviews.count))
             }
         }
         previewCardView?.isHidden = !live
@@ -1036,8 +995,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         metricsRowView?.isHidden = !live
         runStatusBarView?.isHidden = !live
         heroCardView?.isHidden = live
-        connCardView?.isHidden = live
-        statsCardView?.isHidden = live
         modeWrapView?.isHidden = live
         bottomBarView?.isHidden = live
         // 全屏/画中画与控制条跟着会话显示，不再等首帧（黑屏时也要能点全屏）。
@@ -1051,6 +1008,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.baseForegroundColor = .systemRed
             config.title = CWL("停止投屏")
             config.image = UIImage(systemName: "stop.fill")
+        } else if waiting {
+            config.baseBackgroundColor = Self.pandaBrandBlue
+            config.baseForegroundColor = .white
+            config.title = CWL("取消连接")
+            config.image = UIImage(systemName: "xmark")
         } else {
             config.baseBackgroundColor = Self.pandaBrandBlue
             config.baseForegroundColor = .white
@@ -1064,8 +1026,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if live {
             capLabel.text = keepAliveSwitch.isOn ? CWL("锁屏后继续运行已开启") : CWL("锁屏后继续运行未开启")
             view.layoutIfNeeded()
+        } else if waiting {
+            capLabel.text = CWL("正在等待 Wi-Fi 分配 IP 地址…")
         } else {
-            capLabel.text = CWL("等待启动 · 自动查找车机 IP")
+            let ssid = WiFiPresetStore.selected()?.ssid
+            capLabel.text = ssid.map { CWL("等待启动 · {1} · 自动查找车机 IP", [$0]) }
+                ?? CWL("等待启动 · 自动查找车机 IP")
         }
     }
 
@@ -1470,7 +1436,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { stop(); return }
+        // 连点/状态切换期间的重复触发直接丢弃，否则会 stop→start 互相打断。
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastToggleAt > 0.3 else { return }
+        lastToggleAt = now
+        if running || waitingForNetwork { userStopped = true; stop(); return }
+        userStopped = false
         let startupAt = ProcessInfo.processInfo.systemUptime
         log("本机 CarPlay 启动计时：开始")
         if !restartingAutomatically { networkRestartCount = 0; receiverFailureRestarts = 0 }
@@ -1557,7 +1528,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateProjectionActivity("connecting")
         waitingForNetwork = true
         setEditing(false)
-        startButton.setTitle(CWL("取消连接"), for: .normal)
+        applyLayoutMode()
         statusLabel.text = waitingForVehicle
             ? CWL("正在连接车辆。请在系统设置加入车机 Wi-Fi。")
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
@@ -1569,9 +1540,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard !Task.isCancelled, let self else { return }
                 let address = self.localCarPlayAddress
                 if let address, address == candidate, UIApplication.shared.applicationState == .active {
+                    // 用户已经按了取消：这一轮等待作废，不要自动重启。
+                    guard !self.userStopped else { return }
                     self.waitingForNetwork = false
                     self.setEditing(true)
                     self.restartingAutomatically = self.networkRestartCount > 0
+                    self.lastToggleAt = 0
                     self.toggleReceiver()
                     self.restartingAutomatically = false
                     if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
@@ -1605,6 +1579,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
                 self.restartingAutomatically = true
+                self.lastToggleAt = 0
                 self.toggleReceiver()
                 self.restartingAutomatically = false
                 return
@@ -1780,6 +1755,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
             self.lightLevel = level; self.autoRestarts = count
             self.restartingAutomatically = true
+            self.lastToggleAt = 0
             self.toggleReceiver()
             self.restartingAutomatically = false
             if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
