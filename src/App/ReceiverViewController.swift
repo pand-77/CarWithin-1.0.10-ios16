@@ -20,12 +20,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let sameDevice = SameDeviceProbe()
     private let transportProbe = DirectAccessoryTransport()
     private let controlBrowser = CarPlayControlBrowser()
-    private let receiverBrowser = TDSCarKitReceiverBrowser()
-    private let receiverPicker = UIButton(type: .system)
-    private var remoteTarget: TDSCarKitReceiverBrowser.Target?
-    private let modeControl = UISegmentedControl(items: [CWL("接收其他设备"), CWL("本机 CarPlay"), CWL("投送到 iPad")])
     private let nameField = UITextField()
-    private let ipField = UITextField()
     private let ssidField = UITextField()
     private let passwordField = UITextField()
     private var passwordLoadedForSSID: String?
@@ -105,15 +100,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoStatus.text = message
         zeehoCardStatus.text = message
     }
-    private let instrumentAutoStartSwitch = UISwitch()
-    private let connectionAutoStartSwitch = UISwitch()
-    private var instrumentAutoStartTimer: Timer?
-    private var instrumentAutoStartProbing = false
-    private var instrumentAutoStartSuppressed: String?
-    private var instrumentAutoStartGeneration = UUID()
 
-    private let bluetoothSetupSwitch = UISwitch()
-    private var needsNetworkDetails: Bool { modeControl.selectedSegmentIndex != 0 || bluetoothSetupSwitch.isOn }
+    private var needsNetworkDetails: Bool { true }
     private let startButton = UIButton(type: .system)
     static let pandaBrandBlue = UIColor(red: 0.10, green: 0.42, blue: 0.96, alpha: 1)
 
@@ -228,7 +216,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var projectionBatteryWork: DispatchWorkItem?
     #endif
     private var projectionPhase: String?
-    private let handlebarBluetooth = HandlebarBluetoothControl()
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     func handleProjectionURL(_ url: URL) {
         guard url.scheme?.lowercased() == "carwithin",
@@ -251,8 +238,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .start:
             guard !running, !waitingForNetwork else { return }
             if presentedViewController != nil { dismiss(animated: false) }
-            instrumentAutoStartSuppressed = nil
-            modeControl.selectedSegmentIndex = 1
             modeChanged()
             toggleReceiver()
             if !running, !waitingForNetwork { endProjectionActivity() }
@@ -354,7 +339,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             testSameDeviceTransport()
         } else if !launchedTransportTest, ProcessInfo.processInfo.arguments.contains("--test-local-transport") {
             launchedTransportTest = true
-            modeControl.selectedSegmentIndex = 1; modeChanged(); toggleReceiver()
+            modeChanged(); toggleReceiver()
         } else if !launchedTransportTest, let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--open-settings") {
             // Screenshots: --open-settings [display|screens|wifi|presets|vehicle|sound|output|web|log|lab|about|usage]
             launchedTransportTest = true
@@ -398,7 +383,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Earlier default names follow the rename; a name the user typed is kept.
         let legacyDefaults: Set<String> = ["TDS Car Kit", "CarPlays"]
         nameField.text = savedName.map { legacyDefaults.contains($0) ? "Panda" : $0 } ?? "Panda"
-        ipField.text = ReceiverConfiguration.localIPv4Addresses().first
         let selectedPreset = WiFiPresetStore.selected()
         ssidField.text = selectedPreset?.ssid ?? UserDefaults.standard.string(forKey: "wifiSSID")
         ssidField.addTarget(self, action: #selector(networkNameChanged), for: .editingChanged)
@@ -408,15 +392,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         openNetworkSwitch.isOn = selectedPreset?.isOpen ?? false
         channelField.keyboardType = .numberPad
         channelField.placeholder = CWL("默认 36，一般无需修改")
-        bluetoothSetupSwitch.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
-        modeControl.selectedSegmentIndex = UIDevice.current.userInterfaceIdiom == .phone ? 1 : 0
-        modeControl.isHidden = UIDevice.current.userInterfaceIdiom == .phone
-        modeControl.setEnabled(UIDevice.current.userInterfaceIdiom == .phone, forSegmentAt: 1)
-        modeControl.setEnabled(UIDevice.current.userInterfaceIdiom == .phone, forSegmentAt: 2)
-        modeControl.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
         connectionHelp.font = .systemFont(ofSize: 14)
         connectionHelp.textColor = .secondaryLabel; connectionHelp.numberOfLines = 0
-        receiverPicker.configuration = .bordered(); receiverPicker.showsMenuAsPrimaryAction = true
         let heroIcon = UIImageView(image: UIImage(systemName: "car.fill"))
         heroIcon.tintColor = Self.pandaBrandBlue
         heroIcon.contentMode = .scaleAspectFit
@@ -493,7 +470,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.baseBackgroundColor = Self.pandaBrandBlue
         startButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
         heroStack.addArrangedSubview(startButton)
-        let detailCard = UIStackView(arrangedSubviews: [explanation, startupHint, connectionHelp, receiverPicker, networkSummary])
+        let detailCard = UIStackView(arrangedSubviews: [explanation, startupHint, connectionHelp, networkSummary])
         detailCard.axis = .vertical; detailCard.spacing = 12
         detailCard.isLayoutMarginsRelativeArrangement = true
         detailCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 20, bottom: 18, trailing: 20)
@@ -665,13 +642,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log(CWL("视频显示失败：{1}", [String(describing: error.localizedDescription)]))
             }
         }
-        handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
-        handlebarBluetooth.onControl = { [weak self] control in
-            guard let self, self.running else { return }
-            self.log(CWL("蓝牙车把按键") + " → " + control.title)
-            if control == .siri { self.handlebarBluetooth.siriRequested() }
-            self.receiver.press(control)
-        }
         videoSurface.onLog = { [weak self] in self?.log($0) }
         videoSurface.onKeyframeNeeded = { [weak self] reason in
             guard let self else { return }
@@ -724,28 +694,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.statusLabel.text = CWL("蓝牙广播已开启，正在等待 iPhone")
         }
         controlBrowser.onLog = { [weak self] in self?.log($0) }
-        receiverBrowser.onLog = { [weak self] in self?.log($0) }
-        receiverBrowser.onTargets = { [weak self] targets in
-            guard let self, !self.running, self.modeControl.selectedSegmentIndex == 2 else { return }
-            if let selected = self.remoteTarget, !targets.contains(selected) { self.remoteTarget = nil }
-            self.receiverPicker.isEnabled = !targets.isEmpty
-            self.receiverPicker.setTitle(self.remoteTarget.map { "\($0.name) · \($0.address)" }
-                ?? (targets.isEmpty ? CWL("正在搜索 iPad 接收端…") : CWL("选择 iPad 接收端")), for: .normal)
-            self.receiverPicker.menu = UIMenu(children: targets.map { target in
-                UIAction(title: target.name, subtitle: "\(target.address):\(target.port)") { [weak self] _ in
-                    self?.remoteTarget = target
-                    self?.receiverPicker.setTitle("\(target.name) · \(target.address)", for: .normal)
-                }
-            })
-        }
         sameDevice.onStage = { [weak self] message in
             guard let self, self.running, !self.displayedVideo else { return }
-            if self.modeControl.selectedSegmentIndex == 2 {
-                self.statusLabel.text = CWL("正在连接 iPad…")
-            } else {
-                self.statusLabel.text = CWL("正在连接 CarPlay…")
-                self.scheduleStartupHint()
-            }
+            self.statusLabel.text = CWL("正在连接 CarPlay…")
+            self.scheduleStartupHint()
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
         sameDevice.onFinished = { [weak self] message in
@@ -774,7 +726,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             name: Notification.Name("TDSCarKit.willTerminate"), object: nil)
     }
     deinit {
-        instrumentAutoStartTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -877,7 +828,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if control == .siri { self?.handlebarBluetooth.siriRequested() }
             self?.receiver.press(control)
         })
         button.accessibilityLabel = control.title
@@ -926,8 +876,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
-        let showsLocalOutput = modeControl.selectedSegmentIndex != 2
-        zeehoCard.isHidden = !showsLocalOutput
+        zeehoCard.isHidden = false
         if !running {
             let address = usesAutomaticZeehoAddress ? "自动查找车机 IP" : "车机 IP：\(zeehoAddressField.text ?? "192.168.0.1")"
             updateZeehoStatus("等待启动 CarPlay · \(address)")
@@ -1171,21 +1120,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
     }
-    @objc private func forgetWiFiPassword() {
-        let ssid = ssidField.text ?? ""
-        guard !ssid.isEmpty else { return }
-        do {
-            try WiFiCredentials.forget(ssid)
-            WiFiPresetStore.remove(ssid)
-            if let next = WiFiPresetStore.selected() { applyWiFiPreset(next) }
-            else {
-                ssidField.text = ""; passwordField.text = ""; channelField.text = "36"; openNetworkSwitch.isOn = false
-                passwordLoadedForSSID = nil
-                refreshWiFiPresetMenu(); refreshNetworkSummary()
-            }
-            passwordStatus.text = CWL("已删除 Wi-Fi 预设“{1}”", [String(describing: ssid)])
-        } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
-    }
     private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
         let saveWiFi = needsNetworkDetails
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
@@ -1201,7 +1135,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex != 0, forKey: "pictureInPictureEnabled")
         UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
         saveHeadUnitOutput()
-        if modeControl.selectedSegmentIndex != 2 { UserDefaults.standard.set(config.name, forKey: "receiverName") }
+        UserDefaults.standard.set(config.name, forKey: "receiverName")
         return true
     }
     @objc private func testSameDeviceTransport() {
@@ -1270,9 +1204,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
         let startupAt = ProcessInfo.processInfo.systemUptime
-        if modeControl.selectedSegmentIndex == 1 {
-            log("本机 CarPlay 启动计时：开始")
-        }
+        log("本机 CarPlay 启动计时：开始")
         if !restartingAutomatically { networkRestartCount = 0; receiverFailureRestarts = 0 }
         clearStartupHint()
         view.endEditing(true)
@@ -1288,112 +1220,59 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             revealSettings(wifi: true); return
         }
         let password = !requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? "")
-        if modeControl.selectedSegmentIndex == 2 {
-            guard let identity, let target = remoteTarget else {
-                statusLabel.text = CWL("请先选择 iPad 接收端，并确保两台设备位于同一 Wi-Fi。"); return
-            }
-            let config = ReceiverConfiguration(name: target.name, address: target.address,
-                ssid: ssidField.text ?? "", password: password, port: target.port,
-                wifiChannel: channel, audioEnabled: false, deviceID: target.deviceID)
-            do { try config.validate(requiresLocalAddress: false) } catch {
-                revealSettings(); statusLabel.text = error.localizedDescription; return
-            }
-            guard saveSettings(config) else { return }
-            if keepAliveSwitch.isOn { keepAlive.start() }
-            view.endEditing(true); running = true; modeControl.isEnabled = false; setEditing(false)
-            receiverPicker.isEnabled = false; receiverBrowser.stop()
-            UIApplication.shared.isIdleTimerDisabled = true
-            startButton.setTitle(CWL("停止 iPad 连接"), for: .normal)
-            log(CWL("正在请求把本机 CarPlay 投送到 {1}（{2}:{3}）", [String(describing: target.name), String(describing: target.address), String(describing: target.port)]))
-            sameDevice.start(configuration: config, identity: identity, expectsLocalControl: false)
-            return
-        }
-        if modeControl.selectedSegmentIndex == 1 {
-            guard let identity else { return }
-            guard let address = localCarPlayAddress else {
-                let waitingForVehicle = beginVehicleProjection()
-                waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
-                return
-            }
-            var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: false,
-                deviceID: ReceiverConfiguration.persistentDeviceID())
-            if !restartingAutomatically {
-                autoRestarts = 0; lightLevel = 0
-            }
-            configureDisplay(&config)
-            do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
-                stopVehicleProjection()
-                log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
-                revealSettings(); statusLabel.text = error.localizedDescription; return
-            }
-            liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
-                                      codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
-            updateVideoAspect()
-            guard saveSettings(config) else { stopVehicleProjection(); return }
-            sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
-            // Activate while foregrounded, before the virtual CarPlay route is selected.
-            // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
-            if keepAliveSwitch.isOn { keepAlive.start() }
-            view.endEditing(true)
-            running = true; modeControl.isEnabled = false; setEditing(false)
-            startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
-            startButton.configuration?.image = UIImage(systemName: "stop.fill")
-            statusLabel.text = CWL("正在启动本机 CarPlay…")
-            updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
-            refreshHandlebarBluetooth()
-            UIApplication.shared.isIdleTimerDisabled = true
-            let startupID = UUID()
-            localStartupID = startupID
-            receiver.onProjectionVideoReady = { [weak self] in
-                guard let self, self.running, self.localStartupID == startupID else { return }
-                let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-                self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
-                self.updateProjectionActivity("video")
-            }
-            receiver.onListening = { [weak self] port in
-                guard let self, self.running, self.localStartupID == startupID else { return }
-                let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-                self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
-                var live = config; live.port = port
-                self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
-            }
-            receiver.start(configuration: config, identity: identity)
-            beginVehicleProjection()
-            watchStartupAddress(address)
-            return
-        }
         guard let identity else { return }
-        let addresses = ReceiverConfiguration.localIPv4Addresses()
-        if !addresses.contains(ipField.text ?? "") { ipField.text = addresses.first }
-        var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: ipField.text ?? "",
-            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: false,
-            videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
-            deviceID: ReceiverConfiguration.persistentDeviceID())
-        configureDisplay(&config)
-        do { try config.validate(requiresWiFiCredentials: needsNetworkDetails) } catch {
-            statusLabel.text = error.localizedDescription
-            log(CWL("无法启动：{1}", [String(describing: error.localizedDescription)]))
-            revealSettings(wifi: config.ssid.isEmpty)
+        guard let address = localCarPlayAddress else {
+            let waitingForVehicle = beginVehicleProjection()
+            waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
             return
         }
-        guard saveSettings(config) else { return }
+        var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
+            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: false,
+            deviceID: ReceiverConfiguration.persistentDeviceID())
+        if !restartingAutomatically {
+            autoRestarts = 0; lightLevel = 0
+        }
+        configureDisplay(&config)
+        do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
+            stopVehicleProjection()
+            log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
+            revealSettings(); statusLabel.text = error.localizedDescription; return
+        }
+        liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
+                                  codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
+        updateVideoAspect()
+        guard saveSettings(config) else { stopVehicleProjection(); return }
         sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
+        // Activate while foregrounded, before the virtual CarPlay route is selected.
+        // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
         if keepAliveSwitch.isOn { keepAlive.start() }
         view.endEditing(true)
-        running = true; modeControl.isEnabled = false; setEditing(false)
-        startButton.setTitle(CWL("停止接收"), for: .normal)
+        running = true; setEditing(false)
+        startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
         startButton.configuration?.image = UIImage(systemName: "stop.fill")
-        UIApplication.shared.isIdleTimerDisabled = true; statusLabel.text = CWL("正在启动接收服务…")
+        statusLabel.text = CWL("正在启动本机 CarPlay…")
+        updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
+        UIApplication.shared.isIdleTimerDisabled = true
+        let startupID = UUID()
+        localStartupID = startupID
+        receiver.onProjectionVideoReady = { [weak self] in
+            guard let self, self.running, self.localStartupID == startupID else { return }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
+            self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
+            self.updateProjectionActivity("video")
+        }
         receiver.onListening = { [weak self] port in
-            guard let self, self.running else { return }
+            guard let self, self.running, self.localStartupID == startupID else { return }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
+            self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
             var live = config; live.port = port
-            self.statusLabel.text = CWL("正在等待 iPhone 连接")
-            if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
+            self.controlBrowser.start()
+            self.sameDevice.start(configuration: live, identity: identity)
         }
         receiver.start(configuration: config, identity: identity)
         beginVehicleProjection()
+        watchStartupAddress(address)
+        return
     }
 
     private func beginVehicleProjection() -> Bool { false }
@@ -1405,13 +1284,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshNetworkAddresses() {
-        refreshBrowserAddressLabels()
     }
 
     private func waitForLocalNetwork(waitingForVehicle: Bool) {
         updateProjectionActivity("connecting")
         waitingForNetwork = true
-        modeControl.isEnabled = false
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
         statusLabel.text = waitingForVehicle
@@ -1426,7 +1303,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let address = self.localCarPlayAddress
                 if let address, address == candidate, UIApplication.shared.applicationState == .active {
                     self.waitingForNetwork = false
-                    self.modeControl.isEnabled = true
                     self.setEditing(true)
                     self.restartingAutomatically = self.networkRestartCount > 0
                     self.toggleReceiver()
@@ -1492,10 +1368,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false) {
         if !preservingProjectionActivity { endProjectionActivity() }
-        handlebarBluetooth.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         localStartupID = nil
         receiver.onProjectionVideoReady = nil
         networkStartupTask?.cancel()
@@ -1516,8 +1389,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
-        receiverBrowser.stop()
-        modeControl.isEnabled = true
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
@@ -1534,11 +1405,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func scheduleStartupHint() {
-        guard modeControl.selectedSegmentIndex == 1, startupHintTask == nil else { return }
+        guard startupHintTask == nil else { return }
         let generation = startupHintGeneration
         let task = DispatchWorkItem { [weak self] in
             guard let self, self.startupHintGeneration == generation, self.running,
-                  !self.displayedVideo, self.modeControl.selectedSegmentIndex == 1 else { return }
+                  !self.displayedVideo else { return }
             self.startupHint.text = CWL("连接较久时，可尝试在系统设置中关闭再打开 Wi-Fi。当前仍在继续连接。")
             self.startupHint.isHidden = false
         }
@@ -1548,113 +1419,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 主界面规格行只在熊猫档位显示。
     fileprivate var isZeehoAE5iSelected: Bool { headUnitOutput.selectedSegmentIndex == HeadUnitOutput.zeehoAE5i.menuIndex }
 
-    private var isZeehoAutoStartOutput: Bool { true }
-    private var supportsInstrumentAutoStart: Bool { isZeehoAutoStartOutput }
-    private func instrumentAutoStartEndpoint() -> (local: String, targets: [String], key: String)? {
-        guard supportsInstrumentAutoStart,
-              let local = ReceiverConfiguration.wifiIPv4Address() else { return nil }
-        let field = zeehoAddressField
-        let typed = field.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let targets: [String]
-        if isZeehoAutoStartOutput && usesAutomaticZeehoAddress {
-            targets = TailingDiscovery.autoStartCandidates(localIP: local)
-        } else if let target = typed.isEmpty ? PandaGateway.gateway(for: local) : typed {
-            targets = [target]
-        } else {
-            return nil
-        }
-        guard !targets.isEmpty else { return nil }
-        return (local, targets, "\(HeadUnitOutput.zeehoAE5i.rawValue):\(local):\(targets.joined(separator: ","))")
-    }
-    @objc private func instrumentAutoStartChanged(_ sender: UISwitch) {
-        let enabled = sender.isOn
-        instrumentAutoStartSwitch.setOn(enabled, animated: false)
-        connectionAutoStartSwitch.setOn(enabled, animated: false)
-        UserDefaults.standard.set(enabled, forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = nil
-        ensureInstrumentAutoStartTimer()
-    }
-    private func ensureInstrumentAutoStartTimer() {
-        guard instrumentAutoStartSwitch.isOn, UIApplication.shared.applicationState == .active else {
-            instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
-            return
-        }
-        guard instrumentAutoStartTimer == nil else { return }
-        instrumentAutoStartTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            self?.probeInstrumentAutoStart()
-        }
-    }
-    private func probeInstrumentAutoStart() {
-        if ReceiverConfiguration.wifiIPv4Address() == nil {
-            instrumentAutoStartSuppressed = nil
-        }
-        guard instrumentAutoStartSwitch.isOn, !instrumentAutoStartProbing, !running, !waitingForNetwork,
-              modeControl.selectedSegmentIndex == 1, identity != nil,
-              UIApplication.shared.applicationState == .active, presentedViewController == nil,
-              let endpoint = instrumentAutoStartEndpoint(), endpoint.key != instrumentAutoStartSuppressed else { return }
-        // Validate all normal start requirements before sending an experimental discovery request.
-        if needsNetworkDetails {
-            guard !(ssidField.text ?? "").isEmpty, openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else { return }
-        }
-        guard (1...196).contains(Int(channelField.text ?? "") ?? 36) else { return }
-        instrumentAutoStartProbing = true
-        let generation = instrumentAutoStartGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let verified = endpoint.targets.contains {
-                PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: $0, phoneType: .iOS)
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.instrumentAutoStartProbing = false
-                guard verified, generation == self.instrumentAutoStartGeneration,
-                      self.instrumentAutoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
-                      self.modeControl.selectedSegmentIndex == 1,
-                      UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
-                      self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
-                self.instrumentAutoStartSuppressed = endpoint.key
-                self.log("实验自动启动：已收到当前档位的仪表探测应答，启动本机 CarPlay")
-                self.toggleReceiver()
-            }
-        }
-    }
-    @objc private func modeChanged() {
-        ensureInstrumentAutoStartTimer()
-        if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
-        UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
-        let local = modeControl.selectedSegmentIndex == 1
-        let remote = modeControl.selectedSegmentIndex == 2
-        receiverBrowser.stop(); remoteTarget = nil
-        receiverPicker.isHidden = !remote
-        if remote {
-            receiverPicker.menu = nil; receiverPicker.isEnabled = false
-            receiverPicker.setTitle(CWL("正在搜索 iPad 接收端…"), for: .normal)
-            receiverBrowser.start()
-        }
-        let title = remote ? CWL("连接到 iPad") : local ? CWL("熊猫 MINI") : CWL("CarPlay 接收屏")
-        let headingText = NSMutableAttributedString(string: title)
-        heading.attributedText = headingText
-        explanation.text = remote ? CWL("选择一台 iPad，把这台 iPhone 的 CarPlay 投送到它的屏幕。")
-            : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
-        connectionHelp.text = remote
-            ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
-            : local ? CWL("先在系统设置连接 Wi-Fi，再在 Panda 里选择对应预设。")
-            : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
+    private func modeChanged() {
+        heading.attributedText = NSMutableAttributedString(string: CWL("熊猫 MINI"))
+        explanation.text = CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。")
+        connectionHelp.text = CWL("先在系统设置连接 Wi-Fi，再在 Panda 里选择对应预设。")
         refreshNetworkSummary()
         refreshVideoOutputSummary()
         startButton.isEnabled = identity != nil
         startButton.configuration?.image = UIImage(systemName: "play.fill")
-        startButton.setTitle(remote ? CWL("连接到 iPad") : local ? CWL("启动 CarPlay") : CWL("启动 CarPlay 接收屏"), for: .normal)
-        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : remote ? CWL("请选择接收端") : CWL("准备就绪")
+        startButton.setTitle(CWL("启动 CarPlay"), for: .normal)
+        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("准备就绪")
         refreshCurrentNetwork(requestPermission: false)
     }
+
     private func setEditing(_ value: Bool) {
-        [nameField, ipField, ssidField, passwordField, channelField].forEach { $0.isEnabled = value }
+        [nameField, ssidField, passwordField, channelField].forEach { $0.isEnabled = value }
         openNetworkSwitch.isEnabled = value
         iconSizeControl.isEnabled = value
         carButtonSwitch.isEnabled = value
         driveControl.isEnabled = value
-        bluetoothSetupSwitch.isEnabled = value
         transportProbeButton.isEnabled = value
         headUnitOutput.isEnabled = value
         zeehoAddressField.isEnabled = value
@@ -1712,7 +1495,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: Follow the head unit
 
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
-        guard running, modeControl.selectedSegmentIndex == 1 else { return }
+        guard running else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
             autoRestarts += 1
@@ -1779,9 +1562,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("已交还音频通道"))
     }
     @objc private func backgrounded() {
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
-        receiverBrowser.stop()
         guard running else { return }
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
@@ -1815,12 +1595,6 @@ extension ReceiverViewController {
         // 两个输出直接作为一级菜单项，不再折叠成「熊猫 / 其它」分组。
         headUnitOutput.groups = []
 
-        // 仪表自动启动功能已移除：开关保持关闭且不再响应。
-        UserDefaults.standard.set(false, forKey: "experimentalInstrumentAutoStart")
-        for control in [instrumentAutoStartSwitch, connectionAutoStartSwitch] {
-            control.isOn = false
-            control.isEnabled = false
-        }
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
             defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
@@ -1836,7 +1610,6 @@ extension ReceiverViewController {
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
         passwordField.isSecureTextEntry = true
         passwordField.textContentType = .password
-        ipField.keyboardType = .decimalPad
         let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
         pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
@@ -1864,7 +1637,7 @@ extension ReceiverViewController {
         pandaBitrateControl.addTarget(self, action: #selector(pandaQualityChanged), for: .valueChanged)
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, zeehoAddressField].forEach {
+        [nameField, ssidField, passwordField, channelField, zeehoAddressField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -2025,80 +1798,14 @@ extension ReceiverViewController {
                     .info(CWL("仪表画面"), "跟随车机上报尺寸 · H.264 · 目标 \(selectedZeehoFrameRate.rawValue) FPS"),
                     .control(CWL("画面码率"), icon: ("dial.high.fill", .systemOrange), pandaBitrateControl)
                 ]),
-                viewAreaSection(),
                 SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
             ]
         }
     }
 
-    /// Row on the display page that opens the CarPlay area editor for the current output.
-    private func viewAreaSection() -> SettingsSection {
-        SettingsSection(footer: CWL("只让 CarPlay 画在输出画面的一部分，其余留黑。用于只显示画面一部分的仪表或自定义仪表布局。"), [
-            .page(CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
-                let plan = self.planDisplay()
-                let area = DisplayViewArea.load(output: self.outputMode.rawValue)
-                guard !area.isFull else { return CWL("全屏") }
-                let rect = area.rect(width: plan.width, height: plan.height)
-                return "\(rect.width)×\(rect.height)"
-            }) { [unowned self] in self.viewAreaPage() }
-        ])
-    }
-
-    /// Margins of the CarPlay area inside the output frame, saved per output.
-    fileprivate func viewAreaPage() -> SettingsPageController {
-        let output = outputMode.rawValue
-        let preview = ViewAreaPreview()
-        let summary = StatusLabel()
-        summary.numberOfLines = 0
-        summary.font = .preferredFont(forTextStyle: .footnote)
-        summary.textColor = .secondaryLabel
-        return page(CWL("CarPlay 显示区域")) { [unowned self] in
-            let plan = self.planDisplay()
-            func refresh() {
-                let rect = DisplayViewArea.load(output: output).rect(width: plan.width, height: plan.height)
-                preview.update(width: plan.width, height: plan.height, area: rect)
-                summary.text = CWL("输出画面 {1}×{2}；CarPlay 区域 {3}×{4}，起点 ({5}, {6})。", [
-                    String(plan.width), String(plan.height), String(rect.width), String(rect.height),
-                    String(rect.x), String(rect.y)])
-            }
-            refresh()
-            let current = DisplayViewArea.load(output: output)
-            func margin(_ title: String, _ side: WritableKeyPath<DisplayViewArea, Int>, limit: Int) -> SettingsRow {
-                let stepper = MarginStepper(maximum: limit)
-                stepper.value = current[keyPath: side]
-                stepper.isEnabled = !self.running
-                stepper.addAction(UIAction { _ in
-                    var area = DisplayViewArea.load(output: output)
-                    area[keyPath: side] = stepper.value
-                    area.save(output: output)
-                    refresh()
-                }, for: .valueChanged)
-                return .control(title, stepper)
-            }
-            return [
-                SettingsSection(self.headUnitOutput.selectedTitle, [.view(preview), .view(summary)]),
-                SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "")
-                    + CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。"), [
-                    margin(CWL("左"), \.left, limit: plan.width),
-                    margin(CWL("右"), \.right, limit: plan.width),
-                    margin(CWL("上"), \.top, limit: plan.height),
-                    margin(CWL("下"), \.bottom, limit: plan.height)
-                ]),
-                SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
-                    guard !self.running else { return }
-                    DisplayViewArea.full.save(output: output)
-                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
-                }])
-            ]
-        }
-    }
-
-
-    // MARK: 声音 / 车辆
-
     fileprivate func soundPage() -> SettingsPageController {
         page(CWL("声音")) { [unowned self] in
-            return [SettingsSection(footer: CWL("用 iPhone 当前的声音输出。想让车机出声，请先配对并选中车机蓝牙。停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。"), [
+            [SettingsSection(footer: CWL("用 iPhone 当前的声音输出。想让车机出声，请先配对并选中车机蓝牙。停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。"), [
                 .info(CWL("声音输出"), CWL("由 iPhone 输出")),
                 .info("当前声音路由", audioRouteDescription),
                 .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
@@ -2106,155 +1813,12 @@ extension ReceiverViewController {
         }
     }
 
-    private func savedSwitch(_ key: String, defaultValue: Bool = false, changed: @escaping (Bool) -> Void) -> UISwitch {
-        let control = UISwitch()
-        control.isOn = UserDefaults.standard.object(forKey: key) as? Bool ?? defaultValue
-        control.addAction(UIAction { [weak control] _ in
-            guard let control else { return }
-            UserDefaults.standard.set(control.isOn, forKey: key)
-            changed(control.isOn)
-        }, for: .valueChanged)
-        return control
-    }
-
-    private func projectionActivitySettingsRow() -> [SettingsRow] {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        if #available(iOS 16.2, *) {
-            return [.page(CWL("灵动岛与实时活动"), icon: ("capsule.fill", .systemIndigo)) { [unowned self] in
-                self.projectionActivitySettingsPage()
-            }]
-        }
-        #endif
-        return []
-    }
-
-    private func projectionActivitySettingsPage() -> SettingsPageController {
-        page(CWL("灵动岛与实时活动")) { [unowned self] in
-            let enabled = savedSwitch(projectionActivityEnabledKey, defaultValue: true) { [weak self] active in
-                guard let self else { return }
-                if active { self.refreshProjectionActivity(force: true) }
-                else { self.endProjectionActivity(clearPhase: false) }
-            }
-            return [
-                SettingsSection([
-                    .control(CWL("显示实时活动"), icon: ("capsule.fill", .systemIndigo), enabled)
-                ])
-            ]
-        }
-    }
-
-    private func handlebarPreference(_ field: String) -> String {
-        "handlebarBluetooth.\(outputMode.rawValue).\(field)"
-    }
-
-    private var hasLegacySingleTapMapping: Bool {
-        let defaults = UserDefaults.standard
-        if let raw = defaults.object(forKey: handlebarPreference("mapping")) as? Int {
-            return raw == 1
-        }
-        return defaults.bool(forKey: handlebarPreference("singleTapActions"))
-    }
-
-    private var handlebarMapping: HandlebarBluetoothControl.Mapping {
-        let defaults = UserDefaults.standard
-        if let raw = defaults.object(forKey: handlebarPreference("mapping")) as? Int,
-           let mapping = HandlebarBluetoothControl.Mapping(rawValue: raw) { return mapping }
-        return hasLegacySingleTapMapping ? .custom : .navigation
-    }
-
-    private func customHandlebarActions() -> HandlebarBluetoothControl.Actions {
-        let defaults = UserDefaults.standard
-        var actions: HandlebarBluetoothControl.Actions = hasLegacySingleTapMapping ? .confirmBack : .navigation
-        for gesture in HandlebarBluetoothControl.Gesture.allCases {
-            if let raw = defaults.string(forKey: handlebarPreference("action." + gesture.rawValue)) {
-                actions.values[gesture] = CarPlayControl(rawValue: raw)
-            }
-        }
-        return actions
-    }
-
-    private var handlebarActions: HandlebarBluetoothControl.Actions {
-        switch handlebarMapping {
-        case .navigation: .navigation
-        case .siriHome: .siriHome
-        case .custom: customHandlebarActions()
-        }
-    }
-
-    private func refreshHandlebarBluetooth() {
-        guard running, modeControl.selectedSegmentIndex == 1 else {
-            handlebarBluetooth.stop(); return
-        }
-        handlebarBluetooth.update(
-            volume: UserDefaults.standard.bool(forKey: handlebarPreference("volume")),
-            actions: handlebarActions,
-            restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
-            host: view)
-    }
-
-    private func handlebarPage() -> SettingsPageController {
-        page(CWL("车把按键（实验）")) { [unowned self] in
-            let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
-            let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
-                self?.refreshHandlebarBluetooth()
-            }
-            let choices = HandlebarBluetoothControl.Mapping.allCases
-            let mappingKey = handlebarPreference("mapping")
-            let mapping = ChoiceMenu(items: choices.map(\.title), wrapsTitle: true)
-            mapping.selectedSegmentIndex = choices.firstIndex(of: handlebarMapping) ?? 0
-            mapping.addAction(UIAction { [weak self, weak mapping] _ in
-                guard let mapping, choices.indices.contains(mapping.selectedSegmentIndex) else { return }
-                let defaults = UserDefaults.standard
-                if let self, self.hasLegacySingleTapMapping {
-                    for gesture in HandlebarBluetoothControl.Gesture.allCases {
-                        let key = self.handlebarPreference("action." + gesture.rawValue)
-                        if defaults.object(forKey: key) == nil {
-                            let action = HandlebarBluetoothControl.Actions.confirmBack.values[gesture]
-                            defaults.set(action?.rawValue ?? "", forKey: key)
-                        }
-                    }
-                }
-                defaults.set(choices[mapping.selectedSegmentIndex].rawValue, forKey: mappingKey)
-                self?.refreshHandlebarBluetooth()
-                self?.reloadVisibleSettings()
-            }, for: .valueChanged)
-            let slider = MPVolumeView()
-            slider.showsRouteButton = false
-            slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
-                .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
-                .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
-                .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
-            ])]
-            if handlebarMapping == .custom {
-                let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
-                let actions = customHandlebarActions()
-                let rows = HandlebarBluetoothControl.Gesture.allCases.map { gesture in
-                    let menu = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
-                    menu.selectedSegmentIndex = available.firstIndex(of: actions.values[gesture]) ?? 0
-                    let key = handlebarPreference("action." + gesture.rawValue)
-                    menu.addAction(UIAction { [weak self, weak menu] _ in
-                        guard let menu, available.indices.contains(menu.selectedSegmentIndex) else { return }
-                        UserDefaults.standard.set(available[menu.selectedSegmentIndex]?.rawValue ?? "", forKey: key)
-                        self?.refreshHandlebarBluetooth()
-                    }, for: .valueChanged)
-                    return SettingsRow.control(gesture.title, menu)
-                }
-                sections.append(SettingsSection(CWL("自定义按键"), footer: CWL("双击设为不映射时，对应的单击立即执行。"), rows))
-            }
-            sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
-            return sections
-        }
-    }
-
     fileprivate func vehiclePage() -> SettingsPageController {
         page(CWL("车辆名称与按钮")) { [unowned self] in
             var sections: [SettingsSection] = []
-            if modeControl.selectedSegmentIndex != 2 {
-                sections.append(SettingsSection(footer: CWL("车辆名称显示在 iPhone 的 CarPlay 车辆列表中。"), [
-                    .field(CWL("车辆名称"), nameField, placeholder: "CarWithin")
-                ]))
-            }
+            sections.append(SettingsSection(footer: CWL("车辆名称显示在 iPhone 的 CarPlay 车辆列表中。"), [
+                .field(CWL("车辆名称"), nameField, placeholder: "CarWithin")
+            ]))
             var button: [SettingsRow] = [.control(CWL("显示车辆按钮"), icon: ("car.side.fill", .systemTeal), carButtonSwitch)]
             if let data = customVehicleIcon ?? Self.carButtonIcon, let image = UIImage(data: data) {
                 let thumbnail = UIImageView(image: image)
@@ -2343,9 +1907,6 @@ extension ReceiverViewController {
                 })
             }
             var fields: [SettingsRow] = []
-            if modeControl.selectedSegmentIndex == 0 {
-                fields.append(.field(CWL("本机 IP 地址"), ipField))
-            }
             fields += [
                 .field(CWL("Wi-Fi 名称"), ssidField),
                 .field(CWL("密码"), passwordField, placeholder: CWL("开放网络留空")),
@@ -2446,34 +2007,7 @@ extension ReceiverViewController {
         return [SettingsSection("熊猫 MINI 车机（1024×496）", footer: CWL("先在 Panda 点“启动本机 CarPlay”。若车机没出画，保持 Panda 运行，再去车机上打开投屏导航。声音由 iPhone 或蓝牙输出。"), rows)]
     }
 
-    private func bikeLaunchAutomationPage() -> SettingsPageController {
-        page(CWL("连接车辆蓝牙时打开 App")) { [unowned self] in
-            [SettingsSection(footer: CWL("iPhone 锁定时，系统可能要求先解锁。"), [
-                .guide(CWL("选择车辆蓝牙"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
-                       CWL("在「快捷指令」的「自动化」中轻点 +，选择「蓝牙」，再选择自己的车辆和连接时触发。")),
-                .guide(CWL("添加打开 App 的操作"), icon: ("app", .systemIndigo),
-                       CWL("在 iOS 17 或更高版本上选择「立即运行」。添加「打开 Panda」操作并保存。在 iOS 16 上，连接后轻点通知确认运行。")),
-                .guide(CWL("找不到车辆蓝牙时"), icon: ("wifi", .systemBlue),
-                       CWL("如果车辆没有出现在快捷指令的蓝牙列表中，可将触发条件改为「无线局域网」，选择加入自己仪表的 Wi-Fi 时运行。")),
-                .externalLink(CWL("打开快捷指令"), icon: ("arrow.up.forward.app", .systemIndigo)) { [weak self] in
-                    self?.openShortcutsForBikeLaunch()
-                }
-            ])]
-        }
-    }
 
-    private func openShortcutsForBikeLaunch() {
-        guard let navigation = settingsNavigation else { return }
-        UIApplication.shared.open(URL(string: "shortcuts://")!) { [weak self, weak navigation] opened in
-            guard let self, let navigation, self.settingsNavigation === navigation else { return }
-            if opened {
-                // A subsequent foreground launch can now run the usual dashboard detection.
-                navigation.dismiss(animated: false) { self.settingsDismissed() }
-            } else {
-                self.alert(CWL("无法打开快捷指令"), CWL("请在 iPhone 上安装或打开 Apple 的「快捷指令」，然后在「自动化」中添加车辆。"))
-            }
-        }
-    }
 
     fileprivate func logPage() -> SettingsPageController {
         let controller = page(CWL("日志")) { [unowned self] in
