@@ -1,4 +1,4 @@
-﻿name: build-unsigned-ipa
+name: build-unsigned-ipa
 
 # 说明：这个仓库是私有库，GitHub 免费额度的 macOS arm64 池子用不了
 # （报错 The configuration 'macos-14-arm64-us-default' … 然后 2 秒被 Cancelled）。
