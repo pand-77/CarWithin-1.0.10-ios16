@@ -68,13 +68,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 关掉后回到自动查找，本机 Wi-Fi 下自测时用。
     private let pandaFixedIPSwitch = UISwitch()
     private let pandaBitrateControl = ChoiceMenu(items: PandaBitrate.allCases.map(\.title))
-    private let audioRoutePicker: AVRoutePickerView = {
-        let picker = AVRoutePickerView()
-        picker.prioritizesVideoDevices = false
-        picker.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        picker.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        return picker
-    }()
     private var audioRouteDescription: String {
         AVAudioSession.sharedInstance().currentRoute.outputs.map { port -> String in
             switch port.portType {
@@ -319,13 +312,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             launchedTransportTest = true
             modeChanged(); lastToggleAt = 0; toggleReceiver()
         } else if !launchedTransportTest, let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--open-settings") {
-            // Screenshots: --open-settings [display|screens|wifi|presets|vehicle|sound|output|web|log|lab|about|usage]
+            // Screenshots: --open-settings [display|screens|wifi|presets|vehicle|output|web|log|lab|about|usage]
             launchedTransportTest = true
             revealSettings()
             let arguments = ProcessInfo.processInfo.arguments
             let pages: [String: () -> UIViewController] = [
                 "display": displayPage, "wifi": wifiPage, "presets": presetsPage,
-                "vehicle": vehiclePage, "sound": soundPage, "output": headUnitPage,
+                "vehicle": vehiclePage, "output": headUnitPage,
                 "web": headUnitPage, "log": logPage, "lab": diagnosticsPage, "about": aboutPage,
                 "usage": usagePage, "updates": aboutPage
                 ]
@@ -1187,6 +1180,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func restoreInlineVideoSurface() {
         inlineVideoContainer.addSubview(videoSurface)
+        // 必须关掉 autoresizing mask，否则四条贴边约束会被 mask 生成的那组约束压掉，
+        // videoSurface 的 frame 一直是 zero：内嵌预览全黑、isReadyForPictureInPicture 也永远为假。
+        // 原来只有 showFullscreen() 里设过这一行，所以"进一次全屏再退出"才能看到画面。
+        videoSurface.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoConstraints = [
             videoSurface.leadingAnchor.constraint(equalTo: inlineVideoContainer.leadingAnchor),
             videoSurface.trailingAnchor.constraint(equalTo: inlineVideoContainer.trailingAnchor),
@@ -1919,14 +1916,14 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.wifiForm(adding: true) })
             }
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
-            connection.append(.control(CWL("当前输出"), icon: ("point.3.connected.trianglepath.dotted", .systemIndigo), headUnitOutput))
+            // 输出只有熊猫这一种（menuOrder 只有 pandaMini），留着这个可点的选择器
+            // 等于让用户点开一个只有一项的菜单，所以整行去掉，输出在代码里固定为熊猫。
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
             return [
                 SettingsSection(CWL("连接与输出"), connection),
                 SettingsSection("CarPlay", [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { "跟随车机上报尺寸" }) { [unowned self] in self.displayPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
-                    .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { CWL("iPhone 输出") }) { [unowned self] in self.soundPage() },
                     .page(CWL("车辆名称与按钮"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
                 ]),
                 SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
@@ -1951,16 +1948,6 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
             ]
-        }
-    }
-
-    fileprivate func soundPage() -> SettingsPageController {
-        page(CWL("声音")) { [unowned self] in
-            [SettingsSection(footer: CWL("用 iPhone 当前的声音输出。想让车机出声，请先配对并选中车机蓝牙。停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。"), [
-                .info(CWL("声音输出"), CWL("由 iPhone 输出")),
-                .info("当前声音路由", audioRouteDescription),
-                .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
-            ])]
         }
     }
 

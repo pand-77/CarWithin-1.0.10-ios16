@@ -49,7 +49,8 @@ enum TailingDisplayProfile: Equatable, Sendable {
     var bitrateScale: Double { 1.5 }
 
     /// 2 倍屏上的文字边缘对量化很敏感，编码时优先画质而不是编码速度。
-    var prioritizesEncodingQuality: Bool { false }
+    /// 1024×496 硬编对 iPhone 是小活，让出编码速度换清晰度几乎不掉帧。
+    var prioritizesEncodingQuality: Bool { true }
 
     func outputSize(for reported: InstrumentFrameSize) -> InstrumentFrameSize? {
         // 车机面板报 1024×500，官方 App 实际发的是 1024×496。
