@@ -609,6 +609,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
+        // 首屏就把画面层装进内嵌容器：只有全屏退出时才会走 restore，否则内嵌永远是空的。
+        restoreInlineVideoSurface()
+        updateVideoAspect()
         receiver.onLog = { [weak self] in self?.log($0) }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
@@ -618,7 +621,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 || (UIApplication.shared.applicationState == .background && !self.pictureInPicture.canKeepSessionInBackground) {
                 self.skippedLocalVideo = true; return
             }
-            // 视图还没完成布局时 bounds 为空，enqueue 会把帧直接丢掉；此时不能标记“已在显示”。
+            // 视图还没完成布局时 bounds 为空，enqueue 会把帧直接丢掉；先强制布局再判。
+            if self.videoSurface.bounds.isEmpty { self.view.layoutIfNeeded() }
             guard !self.videoSurface.bounds.isEmpty else { return }
             do {
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)
