@@ -170,7 +170,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return mode.effective(for: selectedZeehoFrameRate)
     }
     private var audioRouteDescription: String {
-        AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portName)（\($0.portType.rawValue)）" }.joined(separator: "、")
+        AVAudioSession.sharedInstance().currentRoute.outputs.map { port -> String in
+            switch port.portType {
+            case .builtInSpeaker: return CWL("扬声器")
+            case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: return CWL("蓝牙")
+            case .headphones: return CWL("耳机")
+            case .airPlay: return "AirPlay"
+            default: return port.portName
+            }
+        }.joined(separator: "、")
     }
     private var selectedZeehoFrameRate: ZeehoFrameRate {
         if outputMode == .zeehoAE4i || outputMode == .zeehoAE6 { return selectedZeehoAE4iFrameRate }
@@ -293,16 +301,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static func pandaRow(_ symbol: String, _ tint: UIColor, _ title: String, _ value: String) -> UIView {
         let ic = UIImageView(image: UIImage(systemName: symbol))
         ic.tintColor = tint; ic.contentMode = .scaleAspectFit; ic.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 24), ic.heightAnchor.constraint(equalToConstant: 24)])
-        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 17, weight: .semibold)
-        let v = UILabel(); v.text = value; v.font = .systemFont(ofSize: 16); v.textColor = .secondaryLabel; v.textAlignment = .right
+        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 22), ic.heightAnchor.constraint(equalToConstant: 22)])
+        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 16, weight: .semibold)
+        let v = UILabel(); v.text = value; v.font = .systemFont(ofSize: 15); v.textColor = .secondaryLabel; v.textAlignment = .right
         let sp = UIView(); sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let ch = UIImageView(image: UIImage(systemName: "chevron.right")) // panda-chev
         ch.tintColor = .tertiaryLabel; ch.contentMode = .scaleAspectFit
         let r = UIStackView(arrangedSubviews: [ic, n, sp, v, ch])
         r.axis = .horizontal; r.alignment = .center; r.spacing = 12
         r.isLayoutMarginsRelativeArrangement = true
-        r.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 18, bottom: 16, trailing: 18)
+        r.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 13, leading: 16, bottom: 13, trailing: 16)
         return r
     }
 
@@ -310,13 +318,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static func pandaTile(_ symbol: String, _ tint: UIColor, _ title: String, _ sub_: String) -> UIView {
         let ic = UIImageView(image: UIImage(systemName: symbol))
         ic.tintColor = .white; ic.backgroundColor = tint; ic.contentMode = .center
-        ic.layer.cornerRadius = 14; ic.layer.cornerCurve = .continuous
+        ic.layer.cornerRadius = 12; ic.layer.cornerCurve = .continuous
         ic.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 28), ic.heightAnchor.constraint(equalToConstant: 28)])
-        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 15, weight: .semibold)
-        let sub = UILabel(); sub.text = sub_; sub.font = .systemFont(ofSize: 12); sub.textColor = .secondaryLabel; sub.numberOfLines = 0
+        NSLayoutConstraint.activate([ic.widthAnchor.constraint(equalToConstant: 24), ic.heightAnchor.constraint(equalToConstant: 24)])
+        let n = UILabel(); n.text = title; n.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        let sub = UILabel(); sub.text = sub_; sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabel; sub.numberOfLines = 0
         let t = UIStackView(arrangedSubviews: [ic, n, sub])
-        t.axis = .vertical; t.alignment = .leading; t.spacing = 6
+        t.axis = .vertical; t.alignment = .leading; t.spacing = 5
         return t
     }
     private let heading = UILabel()
@@ -337,39 +345,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
-        // Persisted in headUnitOutputV2. Append new modes after existing values.
-        // 编号沿用历史取值，4/6/7 留空不占用，避免已存设置错位。
+        // Persisted in headUnitOutputV2. 历史编号保留，避免已存设置错位。
         case browser = 0, carLife = 1, airPlay = 2, tailing = 3
         case zeeho = 5, zeehoSEPlus = 8, zeehoAE2 = 9
-        case cfmoto5 = 10, cfmoto62 = 11, cfmoto700MT = 12, cfmoto800MT = 13, cfmoto675SRR = 14
-        case benelliTRK = 15, vogeDS800X = 16, zontes368E = 17, zontes368G = 18
-        case zontes703RR = 19, qjSRT550 = 20, kove625X = 21, moriniXCape1200 = 22
-        case kove450Rally = 23, kove800X = 24, shouqu = 25, zeehoAE4i = 26
-        case koveInstrument = 27, zxmoto25 = 28, zxmoto26 = 29, ns150la = 30
-        case sundiroNS125LA = 31, ns150gx25 = 32, zongshenRT150E = 33, zeehoAE5i = 34
-        case kove650 = 35, qjSaisai450 = 36, qjSaisai600RS = 37, cfmoto500SR = 38, vogeSR150C = 39
-        case kove800XEasyConn = 40, kove800XTravel24 = 41, kove450R = 42, kove450RR = 43, kove450RRHighPerf = 44
-        case kove450RRManIsland2 = 45
-        case kove800XHard = 46
-        case shouqu5 = 47, shouqu62 = 48
-        case shouqu5JPEG = 49
-        // 极核 AE6 系列（Pro/Max/Ultra）：仪表上报 2048×968，参数沿用 AE4i Pro+ 档。
-        case zxmoto820r = 50
+        case zeehoAE4i = 26
+        case zeehoAE5i = 34
         case zeehoAE6 = 51
-        case wuyangNWG150 = 52
-        case ufr150vvl = 53
         case pandaProbe = 54
         // Display order is independent of the persisted raw values above.
         static let menuOrder: [Self] = [.zeehoAE5i, .browser]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self) ?? 0 }
-        var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
-        var zxmotoPresetAddress: String? {
-            switch self {
-            case .zxmoto25: return "192.168.13.1"
-            case .zxmoto26: return "192.168.21.1"
-            default: return nil
-            }
-        }
+
         var title: String {
             switch self {
             case .browser: return CWL("浏览器")
@@ -377,19 +363,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .airPlay: return "AirPlay"
             case .tailing: return CWL("台铃 4.3 寸")
             case .pandaProbe: return CWL("熊猫 MINI（探针）")
-            case .zxmoto25: return CWL("张雪 500RR（25）") + CWL("（实验）")
-            case .zxmoto26: return CWL("张雪 500RR（26）") + CWL("（实验）")
             case .zeehoAE4i: return CWL("极核 AE4i Pro+ 6.2 寸")
             case .zeehoAE6: return CWL("极核 AE6 Pro 6.2 寸")
             case .zeehoAE5i: return "熊猫"
             case .zeeho: return CWL("极核 AE4 MAX2+ 6.2 寸")
             case .zeehoSEPlus: return CWL("极核 SE+ 5/5.5 寸")
-            case .qjSaisai450: return CWL("钱江 赛 450 / 骁 650") + CWL("（实验）")
             case .zeehoAE2: return CWL("极核 AE2 Pro 5 寸")
-            case .cfmoto5: return CWL("春风 5 寸")
-            case .cfmoto62: return CWL("春风 6.2 寸")
-            case .zxmoto820r: return CWL("张雪 820R")
-            default: return motorcycleProfile?.menuTitle ?? ""
             }
         }
         var zeehoProfile: TailingDisplayProfile? {
@@ -399,53 +378,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeehoAE6: return .zeehoAE4i
             case .zeehoAE5i: return .zeehoAE5i
             case .zeehoAE2: return .zeehoAE2
-            case .zeehoSEPlus, .qjSaisai450: return .zeehoSEPlus
+            case .zeehoSEPlus: return .zeehoSEPlus
             default: return nil
             }
         }
-        var motorcycleProfile: MotorcycleProfile? {
-            switch self {
-            case .cfmoto700MT: return .cfmoto700MT
-            case .cfmoto800MT: return .cfmoto800MT
-            case .cfmoto675SRR: return .cfmoto675SRR
-            case .benelliTRK: return .benelliTRK
-            case .vogeDS800X: return .vogeDS800X
-            case .zontes368E: return .zontes368E
-            case .zontes368G: return .zontes368G
-            case .zontes703RR: return .zontes703RR
-            case .qjSRT550: return .qjSRT550
-            case .kove625X: return .kove625X
-            case .moriniXCape1200: return .moriniXCape1200
-            case .kove450Rally: return .kove450Rally
-            case .kove800X: return .kove800X
-            case .koveInstrument: return .koveInstrument
-            case .kove450RRManIsland2: return .kove450RRManIsland2
-            case .shouqu: return .shouqu
-            case .shouqu5: return .shouqu5
-            case .shouqu5JPEG: return .shouqu5JPEG
-            case .shouqu62: return .shouqu62
-            case .ns150la: return .ns150la
-            case .sundiroNS125LA: return .sundiroNS125LA
-            case .ns150gx25: return .ns150gx25
-            case .wuyangNWG150: return .wuyangNWG150
-            case .zongshenRT150E: return .zongshenRT150E
-            case .kove650: return .kove650
-            case .qjSaisai600RS: return .qjSaisai600RS
-            case .cfmoto500SR: return .cfmoto500SR
-            case .vogeSR150C: return .vogeSR150C
-            case .kove800XEasyConn: return .kove800XEasyConn
-            case .kove800XHard: return .kove800XHard
-            case .kove800XTravel24: return .kove800XTravel24
-            case .kove450R: return .kove450R
-            case .kove450RR: return .kove450RR
-            case .kove450RRHighPerf: return .kove450RRHighPerf
-            case .ufr150vvl: return .ufr150vvl
-            default: return nil
-            }
-        }
-        var cfmoto: Bool { self == .cfmoto5 || self == .cfmoto62 }
-        var eylink: Bool { self == .zxmoto820r }
-        var usesInstrumentWiFi: Bool { motorcycleProfile != nil || cfmoto || eylink || self == .tailing || self == .pandaProbe || isZXMoto || zeehoProfile != nil }
+        var usesInstrumentWiFi: Bool { self == .tailing || self == .pandaProbe || zeehoProfile != nil }
     }
     private var airPlayStreamID: UUID?
     private var airPlayStreamURL: URL?
@@ -689,16 +626,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidLoad()
         title = CWL("熊猫")
         navigationItem.largeTitleDisplayMode = .never
+        navigationController?.navigationBar.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 19, weight: .semibold)]
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
-        heading.font = .systemFont(ofSize: 34, weight: .bold)
-        heading.numberOfLines = 0
+        heading.font = .systemFont(ofSize: 22, weight: .bold)
+        heading.numberOfLines = 1
+        heading.adjustsFontSizeToFitWidth = true
+        heading.minimumScaleFactor = 0.7
 
-        explanation.font = .preferredFont(forTextStyle: .body); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
+        explanation.font = .systemFont(ofSize: 14); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
         [heading, explanation, statusLabel, connectionHelp, networkSummary].forEach { $0.adjustsFontForContentSizeCategory = true; $0.lineBreakMode = .byWordWrapping }
-        statusLabel.font = .preferredFont(forTextStyle: .headline); statusLabel.numberOfLines = 0
+        heading.lineBreakMode = .byTruncatingTail
+        statusLabel.font = .systemFont(ofSize: 15, weight: .semibold); statusLabel.numberOfLines = 1
         statusLabel.textColor = Self.pandaBrandBlue
         let savedName = UserDefaults.standard.string(forKey: "receiverName")
         // Earlier default names follow the rename; a name the user typed is kept.
@@ -720,7 +661,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.setEnabled(UIDevice.current.userInterfaceIdiom == .phone, forSegmentAt: 1)
         modeControl.setEnabled(UIDevice.current.userInterfaceIdiom == .phone, forSegmentAt: 2)
         modeControl.addTarget(self, action: #selector(modeChanged), for: .valueChanged)
-        connectionHelp.font = .preferredFont(forTextStyle: .body)
+        connectionHelp.font = .systemFont(ofSize: 14)
         connectionHelp.textColor = .secondaryLabel; connectionHelp.numberOfLines = 0
         receiverPicker.configuration = .bordered(); receiverPicker.showsMenuAsPrimaryAction = true
         let heroIcon = UIImageView(image: UIImage(systemName: "car.fill"))
@@ -736,30 +677,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             heroIcon.centerYAnchor.constraint(equalTo: heroBadge.centerYAnchor),
             heroIcon.widthAnchor.constraint(equalToConstant: 56),
             heroIcon.heightAnchor.constraint(equalToConstant: 56),
-            heroBadge.widthAnchor.constraint(equalToConstant: 88),
-            heroBadge.heightAnchor.constraint(equalToConstant: 88)
+            heroBadge.widthAnchor.constraint(equalToConstant: 64),
+            heroBadge.heightAnchor.constraint(equalToConstant: 64)
         ])
         let titleStack = UIStackView(arrangedSubviews: [heroBadge, heading])
-        titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 14
+        titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 8
         let statusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
         statusIcon.tintColor = Self.pandaBrandBlue
         statusIcon.contentMode = .scaleAspectFit
-        statusIcon.widthAnchor.constraint(equalToConstant: 9).isActive = true
-        statusIcon.heightAnchor.constraint(equalToConstant: 9).isActive = true
+        statusIcon.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        statusIcon.heightAnchor.constraint(equalToConstant: 7).isActive = true
         let statusRow = UIStackView(arrangedSubviews: [statusIcon, statusLabel]) // panda-status-wrap
         statusRow.axis = .horizontal; statusRow.alignment = .center; statusRow.spacing = 8
         statusRow.isLayoutMarginsRelativeArrangement = true
-        statusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+        statusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
         statusRow.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.12)
         statusRow.layer.cornerRadius = 12; statusRow.layer.cornerCurve = .continuous
-        startupHint.font = .preferredFont(forTextStyle: .footnote)
+        startupHint.font = .systemFont(ofSize: 12.5)
         startupHint.textColor = .secondaryLabel
         startupHint.numberOfLines = 0
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
         let specLabel = UILabel()
         specLabel.text = CWL("熊猫 MINI 车机 · 1024×496 · 30 FPS")
-        specLabel.font = .preferredFont(forTextStyle: .footnote)
+        specLabel.font = .systemFont(ofSize: 12.5)
         specLabel.textColor = .secondaryLabel
         specLabel.adjustsFontForContentSizeCategory = true
         specLabel.isHidden = !isZeehoAE5iSelected
@@ -767,15 +708,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let copyLabel = UILabel() // panda-copy
         copyLabel.text = CWL("小巧灵动，出行更轻松\n让每一段旅程，都有熊猫的陪伴")
         copyLabel.numberOfLines = 0
-        copyLabel.font = .systemFont(ofSize: 16)
+        copyLabel.font = .systemFont(ofSize: 14)
         copyLabel.textColor = .secondaryLabel
         let statusWrap = UIStackView(arrangedSubviews: [statusRow, UIView()])
         statusWrap.axis = .horizontal; statusWrap.alignment = .center; statusWrap.spacing = 0
         statusRow.setContentHuggingPriority(.required, for: .horizontal)
         let heroStack = UIStackView(arrangedSubviews: [titleStack, statusWrap, copyLabel])
-        heroStack.axis = .vertical; heroStack.spacing = 14
+        heroStack.axis = .vertical; heroStack.spacing = 10
         heroStack.isLayoutMarginsRelativeArrangement = true
-        heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
+        heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
         heroStack.backgroundColor = .secondarySystemGroupedBackground
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
         heroStack.layer.shadowColor = UIColor.black.cgColor
@@ -795,9 +736,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.cornerStyle = .capsule
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
-        startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
+        startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 24, bottom: 20, trailing: 24)
         startButton.configuration?.baseBackgroundColor = Self.pandaBrandBlue
-        startButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+        startButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
         heroStack.addArrangedSubview(startButton)
         let detailCard = UIStackView(arrangedSubviews: [explanation, startupHint, connectionHelp, receiverPicker, networkSummary])
         detailCard.axis = .vertical; detailCard.spacing = 12
@@ -826,14 +767,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         stats.axis = .horizontal; stats.distribution = .fillEqually; stats.alignment = .top; stats.spacing = 12
         stats.isLayoutMarginsRelativeArrangement = true
-        stats.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
+        stats.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)
         stats.backgroundColor = .secondarySystemGroupedBackground
         stats.layer.cornerRadius = 20; stats.layer.cornerCurve = .continuous
         heroStack.removeArrangedSubview(startButton)
         startButton.removeFromSuperview()
         let cap = UILabel()
         cap.text = CWL("等待启动 · 自动查找车机 IP")
-        cap.font = .systemFont(ofSize: 13); cap.textColor = .secondaryLabel; cap.textAlignment = .center
+        cap.font = .systemFont(ofSize: 12.5); cap.textColor = .secondaryLabel; cap.textAlignment = .center
         let launch = UIStackView(arrangedSubviews: [startButton, cap])
         launch.axis = .vertical; launch.spacing = 10
         stack.insertArrangedSubview(conn, at: 1)
@@ -845,7 +786,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.selectedSegmentIndex = 0
         modeControl.setEnabled(false, forSegmentAt: 1) // 当前只实现 CarPlay，另一档占位不启用
         modeControl.selectedSegmentTintColor = Self.pandaBrandBlue
-        stack.insertArrangedSubview(modeControl, at: 4)
+        modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .normal)
+        modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .selected)
+        let modeWrap = UIView()
+        modeControl.translatesAutoresizingMaskIntoConstraints = false
+        modeWrap.addSubview(modeControl)
+        NSLayoutConstraint.activate([
+            modeControl.centerXAnchor.constraint(equalTo: modeWrap.centerXAnchor),
+            modeControl.widthAnchor.constraint(equalToConstant: 220),
+            modeControl.heightAnchor.constraint(equalToConstant: 40),
+            modeControl.topAnchor.constraint(equalTo: modeWrap.topAnchor),
+            modeControl.bottomAnchor.constraint(equalTo: modeWrap.bottomAnchor)
+        ])
+        stack.insertArrangedSubview(modeWrap, at: 4)
 
         var soundConfig = UIButton.Configuration.plain()
         soundConfig.title = CWL("声音：") + audioRouteDescription
@@ -853,6 +806,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         soundConfig.imagePadding = 6
         soundConfig.baseForegroundColor = .secondaryLabel
         soundConfig.contentInsets = .zero
+        soundConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming; out.font = .systemFont(ofSize: 13); return out
+        }
         let soundButton = UIButton(configuration: soundConfig)
         soundButton.contentHorizontalAlignment = .leading
         soundButton.addAction(UIAction { [weak self] _ in self?.revealSettings() }, for: .touchUpInside)
@@ -861,7 +817,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         logConfig.title = CWL("日志")
         logConfig.cornerStyle = .capsule
         logConfig.baseForegroundColor = .secondaryLabel
-        logConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+        logConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12)
+        logConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming; out.font = .systemFont(ofSize: 13); return out
+        }
         let logButton = UIButton(configuration: logConfig)
         logButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
