@@ -697,6 +697,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             barRow.bottomAnchor.constraint(equalTo: runStatusBar.bottomAnchor, constant: -11),
             barRow.centerXAnchor.constraint(equalTo: runStatusBar.centerXAnchor)
         ])
+        let minPreviewHeight = inlineVideoContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 120)
+        minPreviewHeight.priority = UILayoutPriority(999)
+        minPreviewHeight.isActive = true
         previewCardView = previewCard
         metricsRowView = metricsRow
         runStatusBarView = runStatusBar
@@ -761,9 +764,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 || (UIApplication.shared.applicationState == .background && !self.pictureInPicture.canKeepSessionInBackground) {
                 self.skippedLocalVideo = true; return
             }
-            // 视图还没完成布局时 bounds 为空，enqueue 会把帧直接丢掉；先强制布局再判。
+            // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
             if self.videoSurface.bounds.isEmpty { self.view.layoutIfNeeded() }
-            guard !self.videoSurface.bounds.isEmpty else { return }
+            if self.videoSurface.bounds.isEmpty {
+                self.log(CWL("画面层暂无尺寸（{1}×{2}），先照常送帧", [
+                    String(describing: Int(self.videoSurface.bounds.width)),
+                    String(describing: Int(self.videoSurface.bounds.height))]))
+            }
             do {
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)
                 if !self.displayedVideo {
@@ -928,6 +935,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.priority = .required
         videoHeight.isActive = true
     }
+    private var inlinePreviewWatchdog: DispatchWorkItem?
+    /// 连上以后 2 秒还不见画面：重置渲染器并要一个关键帧，避免卡在等 IDR 的状态。
+    private func armInlinePreviewWatchdog() {
+        inlinePreviewWatchdog?.cancel()
+        let generation = localStartupID
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.running, !self.displayedVideo, self.localStartupID == generation else { return }
+            self.log(CWL("内嵌预览 2 秒无画面，重置渲染器并请求关键帧"))
+            self.videoSurface.reset()
+            self.receiver.requestKeyFrame(reason: CWL("内嵌预览未出画"))
+        }
+        inlinePreviewWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
     private func bitrateLabelText() -> String {
         switch selectedPandaBitrate {
         case .auto: return "4.5 Mbps"
@@ -942,7 +964,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationItem.largeTitleDisplayMode = live ? .always : .never
         compactStartWidth?.isActive = live
         launchStack?.alignment = live ? .center : .fill
+        if !live { inlinePreviewWatchdog?.cancel() }
         previewCardView?.isHidden = !live
+        if live { inlineVideoContainer.isHidden = false }
         metricsRowView?.isHidden = !live
         runStatusBarView?.isHidden = !live
         heroCardView?.isHidden = live
@@ -1428,6 +1452,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UIApplication.shared.isIdleTimerDisabled = true
         let startupID = UUID()
         localStartupID = startupID
+        armInlinePreviewWatchdog()
         receiver.onProjectionVideoReady = { [weak self] in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
