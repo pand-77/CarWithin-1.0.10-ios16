@@ -79,11 +79,8 @@ final class PandaOutput {
         private var latest: CVPixelBuffer?
         private let canvas = InstrumentVideoCanvas()
         private var fresh = false
-        private let origin = ProcessInfo.processInfo.systemUptime
-        private var lastFrame = -Double.infinity
         private var lastKeyframe = -Double.infinity
         private var lastCodecFailure = -Double.infinity
-        private var nextHeartbeat = 0.0
         private var counter: UInt32 = 0
         private var loggedSource = false
         private var lastReply: Double?

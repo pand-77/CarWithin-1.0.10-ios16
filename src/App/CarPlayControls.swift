@@ -69,6 +69,5 @@ struct TouchSlots {
         return report
     }
 
-    var isEmpty: Bool { slots.allSatisfy { $0 == nil } }
     mutating func reset() { slots = Array(repeating: nil, count: slots.count) }
 }

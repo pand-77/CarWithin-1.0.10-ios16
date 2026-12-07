@@ -12,20 +12,6 @@ final class TailingSocket: @unchecked Sendable {
     private init(_ descriptor: Int32) { self.descriptor = descriptor }
     deinit { close() }
 
-    var localPort: UInt16 {
-        get throws {
-            let fd = try duplicate()
-            defer { release(fd) }
-            var address = sockaddr_in()
-            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let result = withUnsafeMutablePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) }
-            }
-            guard result == 0 else { throw TailingError.system(CWL("读取本机端口"), errno) }
-            return UInt16(bigEndian: address.sin_port)
-        }
-    }
-
     static func create() throws -> TailingSocket {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TailingError.system(CWL("创建 TCP"), errno) }

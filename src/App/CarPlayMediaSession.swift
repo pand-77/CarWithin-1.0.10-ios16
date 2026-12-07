@@ -42,6 +42,13 @@ final class CarPlayMediaSession {
     private var cseq = 0
     private var videoPackets = 0
     private var videoBytes = 0
+    /// 车机切换/返回时的耗时拆分：断开时刻、重连时刻，用来量出这 4 秒花在谁身上。
+    private var videoClosedUptime: Double?
+    private var videoConnectedUptime: Double?
+    private func gapText(_ from: Double?) -> String {
+        guard let from else { return CWL("首次连接") }
+        return String(format: "%.0f ms", (ProcessInfo.processInfo.systemUptime - from) * 1000)
+    }
     private(set) var videoSourceID: UUID?
     private(set) var videoSourceActive = false
     var onLog: ((String) -> Void)?
@@ -156,7 +163,9 @@ final class CarPlayMediaSession {
             guard let self, self.video == nil else { connection.stop(); return }
             self.videoBytes = 0
             self.videoPackets = 0
-            self.video = connection; self.onLog?(CWL("视频 TCP 通道已连接"))
+            self.video = connection
+            self.videoConnectedUptime = ProcessInfo.processInfo.systemUptime
+            self.onLog?(CWL("视频 TCP 通道已连接（距上次断开 {1}）", [self.gapText(self.videoClosedUptime)]))
             self.flushNightMode()
             connection.onBytes = { [weak self] bytes in
                 guard let self, let screen = self.screen else { return }
@@ -165,13 +174,16 @@ final class CarPlayMediaSession {
                     for unit in try screen.append(bytes) {
                         self.videoPackets += 1
                         if self.videoPackets <= 2 {
-                            self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [String(describing: screen.codec.displayName), String(describing: self.videoPackets), String(describing: unit.count)]))
+                            self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节，连接后 {4}）", [String(describing: screen.codec.displayName), String(describing: self.videoPackets), String(describing: unit.count), self.gapText(self.videoConnectedUptime)]))
                         }
                         self.onVideo?(unit, screen.codec)
                     }
                 } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
             }
-            connection.onClose = { [weak self] _ in self?.video = nil; self?.onLog?(CWL("视频通道已关闭")) }
+            connection.onClose = { [weak self] _ in
+                self?.videoClosedUptime = ProcessInfo.processInfo.systemUptime
+                self?.video = nil; self?.onLog?(CWL("视频通道已关闭"))
+            }
             connection.start()
             self.armFirstVideoRecovery()
         }
@@ -185,7 +197,8 @@ final class CarPlayMediaSession {
         flushNightMode()
         connection.reportsTerminalState = true
         videoBytes = 0; videoPackets = 0
-        onLog?(CWL("视频 TCP 通道已连接"))
+        videoConnectedUptime = ProcessInfo.processInfo.systemUptime
+        onLog?(CWL("视频 TCP 通道已连接（距上次断开 {1}）", [gapText(videoClosedUptime)]))
         videoSourceActive = true
         onVideoSourceState?(sourceID, true)
         connection.onBytes = { [weak self, weak connection] bytes in
@@ -195,7 +208,7 @@ final class CarPlayMediaSession {
                 for unit in try screen.append(bytes) {
                     self.videoPackets += 1
                     if self.videoPackets <= 2 {
-                        self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [screen.codec.displayName, String(self.videoPackets), String(unit.count)]))
+                        self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节，连接后 {4}）", [screen.codec.displayName, String(self.videoPackets), String(unit.count), self.gapText(self.videoConnectedUptime)]))
                     }
                     self.onVideo?(unit, screen.codec)
                 }
@@ -203,6 +216,7 @@ final class CarPlayMediaSession {
         }
         connection.onClose = { [weak self, weak connection] reason in
             guard let self, let connection, self.video === connection else { return }
+            self.videoClosedUptime = ProcessInfo.processInfo.systemUptime
             let framing = screen.finish()
             switch reason {
             case .rejectedInput: self.onLog?("CarPlay screen: rejected record; waiting for new SETUP")
@@ -221,12 +235,18 @@ final class CarPlayMediaSession {
         recoverFirstVideoUnit(on: video, event: event, attempt: 1)
     }
 
+    /// 车机点主页再退回投屏时，新的 SETUP 才刚连上；原来要等 2 秒才发第一次关键帧请求，
+    /// 加上编码器出一个 IDR 的时间，用户看到的就是 4 秒左右的空画面。
+    private static let firstVideoRecoveryDelays: [Double] = [0.35, 1.0, 2.0]
+
     private func recoverFirstVideoUnit(on connection: MediaTCPConnection, event: MediaTCPConnection, attempt: Int) {
-        queue.asyncAfter(deadline: .now() + (attempt == 1 ? 2 : 3)) { [weak self, weak connection, weak event] in
+        let delays = Self.firstVideoRecoveryDelays
+        let delay = attempt <= delays.count ? delays[attempt - 1] : 3.0
+        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak connection, weak event] in
             guard let self, let connection, let event, self.video === connection, self.event === event, (self.verifiedStreams == nil ? self.videoPackets == 0 : self.screen?.hasOpeningPicture == false) else { return }
             let sent = self.requestKeyFrame()
             self.onLog?(CWL("等待首帧：视频 TCP 已读 {1} 字节，第 {2} 次关键帧请求{3}", [String(describing: self.videoBytes), String(describing: attempt), String(describing: sent ? CWL("已发送") : CWL("未发送"))]))
-            if attempt < 2 { self.recoverFirstVideoUnit(on: connection, event: event, attempt: attempt + 1) }
+            if attempt < delays.count { self.recoverFirstVideoUnit(on: connection, event: event, attempt: attempt + 1) }
         }
     }
     private func acceptEvent(_ connection: MediaTCPConnection) {

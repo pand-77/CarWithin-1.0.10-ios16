@@ -1,18 +1,4 @@
 import UIKit
-#if !targetEnvironment(macCatalyst)
-import AppIntents
-
-@available(iOS 16.0, *)
-struct OpenCarWithinIntent: AppIntent {
-    static let title: LocalizedStringResource = "打开 CarWithin"
-    static let openAppWhenRun = true
-
-    func perform() async throws -> some IntentResult {
-        // Shortcuts brings the app forward. Projection follows its own settings.
-        .result()
-    }
-}
-#endif
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {

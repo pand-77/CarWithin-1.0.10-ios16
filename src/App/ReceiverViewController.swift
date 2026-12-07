@@ -140,14 +140,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         var title: String { "熊猫" }
         var pandaProfile: TailingDisplayProfile { .pandaMini }
-        var usesInstrumentWiFi: Bool { true }
     }
     private var outputMode: HeadUnitOutput {
         let index = headUnitOutput.selectedSegmentIndex
         return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .pandaMini
     }
-    /// 车机自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
-    private var pausesLocalPreviewWhenInactive: Bool { true }
     // 熊猫 MINI（本机 CarPlay）：不再强制 audioEnabled。
     // 「由 iPhone 输出」= 不向 iPhone 声明音频，CarPlay 的声音留在系统里按路由走（车机蓝牙 A2DP）。
     // 一旦声明，声音会被拉进 CarAudio 虚拟回环，交给本机解码，实测每包 OSStatus -50，等于无声。
@@ -519,42 +516,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.addArrangedSubview(pandaCard)
         stack.addArrangedSubview(detailCard)
 
-        // 运行态：深色「实时预览」卡 + 三列数据 + 状态条（对照概念稿第三张）
+        // 运行态：画面铺满的预览 + 三列数据 + 状态条。
+        // 卡片不衬底色、不叠标题：画面就是那块区域，四周只留 1pt 细边框。
         let previewCard = UIView()
-        previewCard.backgroundColor = UIColor(red: 0.063, green: 0.106, blue: 0.169, alpha: 1)
-        previewCard.layer.cornerRadius = 24; previewCard.layer.cornerCurve = .continuous
-        let previewTitle = UILabel()
-        previewTitle.text = CWL("实时预览")
-        previewTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        previewTitle.textColor = .white
-        let previewWifi = UIImageView(image: UIImage(systemName: "wifi"))
-        previewWifi.tintColor = UIColor.white.withAlphaComponent(0.7)
-        previewWifi.contentMode = .scaleAspectFit
-        previewWifi.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            previewWifi.widthAnchor.constraint(equalToConstant: 18),
-            previewWifi.heightAnchor.constraint(equalToConstant: 18)
-        ])
-        let previewHeader = UIStackView(arrangedSubviews: [previewTitle, UIView(), previewWifi])
-        previewHeader.axis = .horizontal; previewHeader.alignment = .center
-        previewHeader.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewHeader)
+        previewCard.backgroundColor = .clear
         inlineVideoContainer.backgroundColor = .black
         // 画面层所在容器不能裁剪：AVSampleBufferDisplayLayer 放进 clipsToBounds + cornerRadius
         // 的容器里，在 iOS 16 上会整层不渲染（车机端正常、本机纯黑就是这种现象）。
+        // 所以边框画在容器自己的 layer 上（1pt 描边，不裁剪子层），画面仍然方角。
         inlineVideoContainer.layer.cornerRadius = 0
+        inlineVideoContainer.layer.borderWidth = 1
+        inlineVideoContainer.layer.borderColor = UIColor(white: 0.5, alpha: 0.35).cgColor
         inlineVideoContainer.clipsToBounds = false
         inlineVideoContainer.translatesAutoresizingMaskIntoConstraints = false
         previewCard.addSubview(inlineVideoContainer)
-        // 画面直接铺满方角容器：不加白边、不做圆角裁剪（clipsToBounds 会让视频层不渲染）。
         NSLayoutConstraint.activate([
-            previewHeader.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 14),
-            previewHeader.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 14),
-            previewHeader.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -14),
-            inlineVideoContainer.topAnchor.constraint(equalTo: previewHeader.bottomAnchor, constant: 10),
-            inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 10),
-            inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -10),
-            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -10)
+            inlineVideoContainer.topAnchor.constraint(equalTo: previewCard.topAnchor),
+            inlineVideoContainer.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor),
+            inlineVideoContainer.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor),
+            inlineVideoContainer.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor)
         ])
         let metricTiles = [CWL("分辨率"), CWL("帧率"), CWL("码率")].enumerated().map { index, title -> UIView in
             let name = UILabel(); name.text = title
@@ -617,20 +597,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         fullscreenConfig.imagePadding = 8
         fullscreenConfig.baseBackgroundColor = Self.pandaBrandBlue
         fullscreenConfig.baseForegroundColor = .white
-        fullscreenConfig.cornerStyle = .medium
+        fullscreenConfig.cornerStyle = .fixed
+        fullscreenConfig.background.cornerRadius = 14
+        fullscreenConfig.imagePadding = 9
+        fullscreenConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         fullscreenConfig.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: 20, bottom: 15, trailing: 20)
         fullscreenConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming; out.font = .systemFont(ofSize: 17, weight: .semibold); return out
+            var out = incoming; out.font = .systemFont(ofSize: 16, weight: .semibold); return out
         }
         fullscreenButton.configuration = fullscreenConfig
+        // 圆角改成 14 的扁按钮后补一层很淡的品牌蓝投影，和首屏主按钮同一套手感。
+        fullscreenButton.layer.cornerRadius = 14
+        fullscreenButton.layer.cornerCurve = .continuous
+        fullscreenButton.layer.shadowColor = Self.pandaBrandBlue.cgColor
+        fullscreenButton.layer.shadowOpacity = 0.22
+        fullscreenButton.layer.shadowRadius = 8
+        fullscreenButton.layer.shadowOffset = CGSize(width: 0, height: 4)
         fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
         var pipConfig = UIButton.Configuration.plain()
         pipConfig.image = UIImage(systemName: "pip.enter")
         pipConfig.baseForegroundColor = Self.pandaBrandBlue
-        pipConfig.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.12)
+        pipConfig.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.10)
+        pipConfig.contentInsets = .zero
+        pipConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
         pipConfig.cornerStyle = .capsule
         pictureInPictureButton.configuration = pipConfig
         pictureInPictureButton.accessibilityLabel = CWL("画中画")
+        NSLayoutConstraint.activate([
+            pictureInPictureButton.widthAnchor.constraint(equalToConstant: 40),
+            pictureInPictureButton.heightAnchor.constraint(equalToConstant: 40)
+        ])
         pictureInPictureButton.addTarget(self, action: #selector(startPictureInPicture), for: .touchUpInside)
         videoActions.isHidden = true
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
@@ -638,7 +634,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stack.insertArrangedSubview(videoActions, at: 3)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.addArrangedSubview(pictureInPictureButton)
-        controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
+        controlBar.axis = .horizontal; controlBar.distribution = .equalSpacing; controlBar.spacing = 0
         controlBar.isHidden = true
         stack.insertArrangedSubview(controlBar, at: 4)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -673,9 +669,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
-            // Nothing local is visible in the background without PiP: save the decoding work.
-            if (self.pausesLocalPreviewWhenInactive && UIApplication.shared.applicationState != .active)
-                || (UIApplication.shared.applicationState == .background && !self.pictureInPicture.canKeepSessionInBackground) {
+            // 只有后台且画中画、静音保活都没有时才丢帧：这时候 iOS 马上会挂起 App。
+            // 反过来，只要还有任一手段撑着，就必须继续解码——一停就没人消费视频流，
+            // 车机端发送缓冲堆满，画面就卡在最后一帧不动了。
+            if UIApplication.shared.applicationState == .background,
+               !self.pictureInPicture.canKeepSessionInBackground, !self.keepAlive.isRunning {
                 self.skippedLocalVideo = true; return
             }
             // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
@@ -694,7 +692,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
                     self.videoActions.isHidden = false; self.controlBar.isHidden = false
-                    self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
+                    self.pictureInPictureButton.isHidden = false
                     self.log(CWL("视频已送入本机显示层"))
                     self.updatePictureInPicturePolicy()
                 }
@@ -707,9 +705,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoSurface.onLog = { [weak self] in self?.log($0) }
         videoSurface.onKeyframeNeeded = { [weak self] reason in
             guard let self else { return }
-            if self.pausesLocalPreviewWhenInactive, UIApplication.shared.applicationState != .active { return }
-            // In the background without PiP nothing is drawn locally; asking for keyframes then
-            guard UIApplication.shared.applicationState != .background || self.pictureInPicture.canKeepSessionInBackground else { return }
+            // In the background without PiP or keep-alive nothing is drawn locally; asking for keyframes then
+            guard UIApplication.shared.applicationState != .background
+                || self.pictureInPicture.canKeepSessionInBackground || self.keepAlive.isRunning else { return }
             self.receiver.requestKeyFrame(reason: reason)
         }
         videoSurface.onTouches = { [weak self] points in
@@ -856,12 +854,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let generation = localStartupID
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.running, !self.displayedVideo, self.localStartupID == generation else { return }
-            self.log(CWL("内嵌预览 2 秒无画面，重置渲染器并请求关键帧"))
+            self.log(CWL("内嵌预览 1 秒无画面，重置渲染器并请求关键帧"))
             self.videoSurface.reset()
             self.receiver.requestKeyFrame(reason: CWL("内嵌预览未出画"))
         }
         inlinePreviewWatchdog = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        // 0.8 秒就自救：重连时这一层比媒体层的首帧恢复更贴近用户观感。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
     private func bitrateLabelText() -> String {
@@ -977,14 +976,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: control.symbol)
         configuration.baseForegroundColor = Self.pandaBrandBlue
-        configuration.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.12)
+        configuration.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.10)
         configuration.cornerStyle = .capsule
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+        configuration.contentInsets = .zero
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
         let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self?.receiver.press(control)
         })
-        button.heightAnchor.constraint(equalTo: button.widthAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 40),
+            button.heightAnchor.constraint(equalToConstant: 40)
+        ])
         button.accessibilityLabel = control.title
         button.showsLargeContentViewer = true; button.largeContentTitle = control.title
         return button
@@ -1600,16 +1603,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
-        if pausesLocalPreviewWhenInactive {
-            receiver.setLocalVideoEnabled(false)
-            skippedLocalVideo = true
-            pictureInPicture.stop { [weak self] in
-                guard let self, self.running, self.skippedLocalVideo else { return }
-                self.videoSurface.suspendForExternalOutput()
-            }
-            log("车机继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
-            return
-        }
+        // 锁屏/退到后台只交给画中画或静音保活去撑：本地解码必须继续，
+        // 一旦停掉，接收端就不再消费视频流，车机那边几十秒内就会卡住。
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
