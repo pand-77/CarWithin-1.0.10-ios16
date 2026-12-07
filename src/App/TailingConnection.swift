@@ -48,6 +48,14 @@ final class TailingConnection: @unchecked Sendable {
     private var signedHUID: Data?
     private var video: TailingSocket?
     private var reverseControl: TailingSocket?
+    /// 车机实测「收到 0x70000000 保活 → 81 ms 内回 0x70000001 → 立刻回连 10711」。
+    /// 它只认自己那 2 秒节拍，错过一次就白等两秒，所以关键节点上要按事件补一帧。
+    private func pokeKeepAlive() {
+        condition.lock(); let socket = reverseControl; condition.unlock()
+        guard let socket else { return }
+        do { try socket.write(TailingProtocol.control(0x70000000)) }
+        catch { log(CWL("补发会话保活失败：{1}", [String(describing: error.localizedDescription)])) }
+    }
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
@@ -367,15 +375,30 @@ final class TailingConnection: @unchecked Sendable {
                 continue // 回应不再回应，避免往返循环。
             case 0x10610:
                 // 官方抓包：0x10610 → 0x10611，之后才进入主动推送阶段。
-                // 这里沉默是 12.4 秒被掐断的直接嫌疑。
-                try replyControl(socket, request, payload: Data())
-                log("媒体就绪 0x10610（\(request.payload.count) 字节），已回 0x10611")
-                do {
-                    try sendControl(socket, command: 0x20320, identifier: 200,
-                                    object: ["cnt": 0, "list": [[String: Any]]()])
-                    log("已主动推送应用列表 0x20320（空列表，cnt=0）")
-                } catch {
-                    log("推送 0x20320 失败：\(error.localizedDescription)")
+                // 实测 0x10610 常比首届保活晚到几十毫秒，那一届保活就白发了，车机要等满 2 秒才回连 10711。
+                // 把 0x10611、应用列表、保活拼成一次写：媒体就绪的同时把车机叫回来。
+                var burst = try TailingProtocol.control(0x10611, identifier: request.identifier)
+                burst.append(try TailingProtocol.control(0x20320, identifier: 200,
+                    payload: try TailingProtocol.json(["cnt": 0, "list": [[String: Any]]()])))
+                burst.append(try TailingProtocol.control(0x70000000))
+                try socket.write(burst)
+                log("媒体就绪 0x10610（\(request.payload.count) 字节）→ 已合并回 0x10611、应用列表并补发保活")
+                continue
+            case 0x10600:
+                // 车机切页面的通知：16 字节头（含时间戳与自增序号）+ JSON 页面列表。
+                // 现在回空确认后约 77 ms 车机就发「停止投屏」。先把完整载荷留档，供后续判断怎么应答。
+                let hex = request.payload.map { String(format: "%02x", $0) }.joined(separator: " ")
+                log("车机页面切换 0x10600（\(request.payload.count) 字节）hex：\(hex)")
+                if request.payload.count > 16,
+                   let text = String(data: request.payload.dropFirst(16), encoding: .utf8) {
+                    log("车机页面切换列表：\(text)")
+                }
+                // 同一会话只确认一次，避免车机重发时我们反复回包。
+                if ackedCommands.insert(request.command).inserted {
+                    try replyControl(socket, request, payload: Data())
+                    log("车机页面切换 0x10600 已回空确认 0x10601")
+                } else {
+                    log("车机页面切换 0x10600 重发，本会话已确认过，不再回包")
                 }
                 continue
             default:
@@ -483,6 +506,7 @@ final class TailingConnection: @unchecked Sendable {
             }
             var payload = Data()
             let response: UInt16
+            var pokeAfterReply = false
             switch request.command {
             case 0x10:
                 guard request.payload.count >= 32 else {
@@ -514,6 +538,8 @@ final class TailingConnection: @unchecked Sendable {
                 payload = TailingProtocol.mediaConfiguration(size: size)
                 response = 0x11
                 log("媒体身份回显校验通过，车机报告 \(reported)，回应 H.264 / \(size)")
+                // 10711 校验完车机还要再连 10710，实测这一段 0.47 s；同样用一帧保活催它。
+                pokeAfterReply = true
             case 0x70:
                 condition.lock(); let ready = mediaSize != nil; condition.unlock()
                 guard ready else { throw TailingError.protocolFailure(CWL("车机在配置完成前请求媒体启动")) }
@@ -539,6 +565,7 @@ final class TailingConnection: @unchecked Sendable {
                 logInput(String(format: "媒体控制 0x%04x", request.command), request.payload)
             }
             try socket.write(TailingProtocol.auxiliary(response, token: request.token, payload: payload))
+            if pokeAfterReply { pokeKeepAlive() }
         }
     }
 

@@ -104,6 +104,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let startButton = UIButton(type: .system)
     static let pandaBrandBlue = UIColor(red: 0.10, green: 0.42, blue: 0.96, alpha: 1)
 
+    private var lastEmptyLayerLog: Double = 0
     private let heading = UILabel()
     private let explanation = UILabel()
     private let statusLabel = UILabel()
@@ -679,9 +680,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
             if self.videoSurface.bounds.isEmpty { self.view.layoutIfNeeded() }
             if self.videoSurface.bounds.isEmpty {
-                self.log(CWL("画面层暂无尺寸（{1}×{2}），先照常送帧", [
-                    String(describing: Int(self.videoSurface.bounds.width)),
-                    String(describing: Int(self.videoSurface.bounds.height))]))
+                // 每帧都写一条会刷掉几万行（65 秒实测两千多行、占诊断文件八成体积），
+                // 这里每 2 秒最多留一条，够定位又不拖慢主线程。
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - self.lastEmptyLayerLog > 2 {
+                    self.lastEmptyLayerLog = now
+                    self.log(CWL("画面层暂无尺寸（{1}×{2}），先照常送帧", [
+                        String(describing: Int(self.videoSurface.bounds.width)),
+                        String(describing: Int(self.videoSurface.bounds.height))]))
+                }
             }
             do {
                 try self.videoSurface.enqueue(accessUnit: data, codec: codec)

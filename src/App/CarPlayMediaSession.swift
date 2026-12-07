@@ -237,7 +237,7 @@ final class CarPlayMediaSession {
 
     /// 车机点主页再退回投屏时，新的 SETUP 才刚连上；原来要等 2 秒才发第一次关键帧请求，
     /// 加上编码器出一个 IDR 的时间，用户看到的就是 4 秒左右的空画面。
-    private static let firstVideoRecoveryDelays: [Double] = [0.35, 1.0, 2.0]
+    private static let firstVideoRecoveryDelays: [Double] = [0.12, 0.6, 1.6]
 
     private func recoverFirstVideoUnit(on connection: MediaTCPConnection, event: MediaTCPConnection, attempt: Int) {
         let delays = Self.firstVideoRecoveryDelays

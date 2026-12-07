@@ -127,7 +127,9 @@ final class PandaOutput {
                         guard active else { break }
                         // 长时间正常投屏后再断开，把退避重置，回连仍然从 0.5 秒起步。
                         // connectedAt 初值 0 表示从没连上过，此时不能清零，否则退避永远停在“第 1 次”。
-                        if connectedAt > 0, ProcessInfo.processInfo.systemUptime - connectedAt > 20 { attempt = 0 }
+                        // 成功投屏超过 2 秒就算一轮正常会话：用户切主页的间隔实测都在 2 秒以上，
+                        // 原来要 20 秒才清零，导致每轮都从"第 3 次"起算、固定等满 2 秒才开始监听。
+                        if connectedAt > 0, ProcessInfo.processInfo.systemUptime - connectedAt > 2 { attempt = 0 }
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
@@ -139,7 +141,10 @@ final class PandaOutput {
                         connection.close()
                         // 半连接（车机只连了 10711）实测全部发生在断链后 1~4 秒内连续重连时，
                         // 给车机 1.2 秒释放旧会话再重新监听，第二次起 2 秒封顶。
-                        Thread.sleep(forTimeInterval: min(0.4 + 0.8 * Double(attempt), 2.0))
+                        // 首轮只让 0.6 秒：车机主动发过停止投屏时旧会话已干净关闭，
+                        // 用户快速点回来（1 秒内）也能赶上监听。连续抖动仍按 0.4 + 0.8n 递增退避。
+                        let backoff = attempt <= 1 ? 0.6 : min(0.4 + 0.8 * Double(attempt), 2.0)
+                        Thread.sleep(forTimeInterval: backoff)
                         connection = makeConnection()
                     }
                 }
