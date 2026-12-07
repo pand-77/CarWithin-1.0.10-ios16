@@ -48,10 +48,6 @@ for license_path in ['App/KCP-LICENSE.txt']:
     license_ref = add('ref:'+license_path, f'isa = PBXFileReference; lastKnownFileType = text; path = {q(license_path)}; sourceTree = "<group>";')
     refs.append(license_ref)
     resource_builds.append(add('build:'+license_path, f'isa = PBXBuildFile; fileRef = {license_ref};'))
-receiver_path = 'App/Localization/Receiver.en.html'
-receiver_ref = add('ref:'+receiver_path, f'isa = PBXFileReference; lastKnownFileType = text.html; path = {q(receiver_path)}; sourceTree = "<group>";')
-refs.append(receiver_ref)
-resource_builds.append(add('build:'+receiver_path, f'isa = PBXBuildFile; fileRef = {receiver_ref};'))
 # Shared supporter snapshot and offline payment codes.
 for path in sorted(root.glob('App/Support/*')):
     relative = str(path.relative_to(root))
