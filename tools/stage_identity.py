@@ -26,7 +26,7 @@ def main() -> int:
         raw = base64.b64decode("".join((repo / f"{name}.b64").read_text(encoding="ascii").split()))
         (dst / name).write_bytes(raw)
         print(f"{name}: {len(raw)} bytes")
-    for hook in ("panda_final_fix.py", "panda_cut_updates.py"):
+    for hook in ("panda_final_fix.py", "panda_cut_updates.py", "panda_home_ui.py"):
         hook_path = here / hook
         if hook_path.exists():
             print(f"—— 收尾：{hook} ——")
