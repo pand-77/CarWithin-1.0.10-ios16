@@ -4,15 +4,21 @@ import AVFoundation
 ///
 /// iOS suspends a backgrounded app about 10 seconds after it stops doing declared background
 /// work, which kills the CarPlay session, the browser receiver and every socket. CarPlay audio
-/// only runs while the iPhone actually plays sound, and Picture in Picture is not shown on the
-/// lock screen. Looping silent audio counts as playback for the `audio` background mode.
+/// only runs while the iPhone actually plays sound, and Picture in Picture would put a floating
+/// window on screen (iOS never lets an app hide it), so the only background life left is looping
+/// silent audio under the `audio` background mode.
+///
+/// 这条命很脆：画中画收尾、CarPlay 音频流结束、来电或别的 App 抢音频，都会把共享 session
+/// 改走或直接 deactivate，此时 `play()` 一律返回 false，App 十秒后就被挂起。所以恢复不能只
+/// 再 play 一次，必须先把 session 抢回来（重设 category + setActive + 重建 player），并且
+/// 失败后按 0.5/1/2 秒连试三次，不能躺在失败态里等下一次两秒轮询。
 ///
 /// It starts in the foreground before requesting CarPlay and stays active for the session.
 /// Waiting for the app to resign active can fail once the virtual CarAudio route is selected.
 /// It uses `AVAudioPlayer` rather than a second
 /// `AVAudioEngine`: an extra engine that restarted on configuration changes stalled every CarPlay
-/// audio stream SETUP for ~8 s and broke the connection. It never changes an audio session
-/// category that CarPlay audio or PiP has already chosen.
+/// audio stream SETUP for ~8 s and broke the connection. A normal revive keeps the category
+/// CarPlay already chose; only the hard reset path below reasserts `.playback` + mixing.
 ///
 /// The shared audio session is the weak point: when the last CarPlay audio stream ends (a
 /// navigation prompt, paused music) `CarPlayAudio` used to deactivate the session, which also
@@ -38,7 +44,9 @@ final class BackgroundKeepAlive {
 
     @discardableResult
     func start() -> Bool {
-        guard !isRunning else { return true }
+        // 已经在跑时再次调用（例如锁屏前的 willResignActive）当作一次主动抢回：
+        // 这时共享 session 往往刚被画中画或其它 App 动过，等两秒轮询太慢。
+        guard !isRunning else { revive(reason: CWL("进入后台或锁屏")); return true }
         Self.setHolding(true)
         guard play(reason: nil) else { Self.setHolding(false); return false }
         isRunning = true; restarts = 0
@@ -84,47 +92,96 @@ final class BackgroundKeepAlive {
         onLog?(CWL("后台保持已关闭"))
     }
 
+    private var retryGeneration = 0
+    private var lastFailureDetail: TimeInterval = 0
+
     private func revive(reason: String) {
         guard isRunning else { return }
         restarts += 1
-        let ok = play(reason: reason)
-        // Log the first few and then every 10th so a flapping session cannot flood the log.
-        if restarts <= 3 || restarts % 10 == 0 {
-            onLog?(ok ? CWL("后台保持已恢复（{1}，第 {2} 次）", [String(describing: reason), String(describing: restarts)]) : CWL("后台保持恢复失败（{1}）", [String(describing: reason)]))
+        let ok = play(reason: reason, hardReset: true)
+        // 正常只记前三次和每第十次，失败则每次都记：一次抖动不该把日志刷满，
+        // 但失守的每一秒都要能查。
+        if restarts <= 3 || restarts % 10 == 0 || !ok {
+            onLog?(ok ? CWL("后台保持已恢复（{1}，第 {2} 次）", [String(describing: reason), String(describing: restarts)])
+                    : CWL("后台保持恢复失败（{1}，第 {2} 次），0.5 秒后再抢", [String(describing: reason), String(describing: restarts)]))
+        }
+        if !ok { scheduleRetry(reason: reason, attempt: 1) }
+    }
+
+    /// 失败后按 0.5/1/2 秒连试三次，每次都是硬恢复；三次全失败才交回两秒轮询。
+    /// 原来只再 play 一次，session 没被抢回来时 play 恒返回 false，日志里出现长达 26 秒的空白。
+    private func scheduleRetry(reason: String, attempt: Int) {
+        guard attempt <= 3, isRunning else { return }
+        retryGeneration += 1
+        let generation = retryGeneration
+        let delays: [Double] = [0.5, 1.0, 2.0]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt - 1]) { [weak self] in
+            guard let self, self.isRunning, self.retryGeneration == generation else { return }
+            if self.player?.isPlaying == true { return }
+            if self.play(reason: reason, hardReset: true) {
+                self.onLog?(CWL("后台保持已恢复（{1}，补试 {2} 次）", [String(describing: reason), String(describing: attempt)]))
+            } else {
+                self.scheduleRetry(reason: reason, attempt: attempt + 1)
+            }
         }
     }
 
-    private func play(reason: String?) -> Bool {
+    private func play(reason: String?, hardReset: Bool = false) -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        if reason == nil {
+            onLog?(CWL("后台保持准备：类别 {1}，模式 {2}，选项 {3}，路由 {4}", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
+        }
         do {
-            let session = AVAudioSession.sharedInstance()
-            if reason == nil {
-                onLog?(CWL("后台保持准备：类别 {1}，模式 {2}，选项 {3}，路由 {4}", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
-            }
-            if session.category != .playback && session.category != .playAndRecord {
+            if hardReset {
+                // 画中画收尾、CarPlay 音频流结束、来电都会把共享 session 移走或停掉，
+                // 只 play() 会一直失败；这里先把 .playback + mixWithOthers 抢回来再重建播放器。
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            } else if session.category == .playback && !session.categoryOptions.contains(.mixWithOthers) {
-                // CarPlay playback may have selected this category without mixing. Silent
-                // keep-alive must not request exclusive audio focus from the source iPhone.
-                try session.setCategory(.playback, mode: session.mode,
-                                        options: session.categoryOptions.union(.mixWithOthers))
-            }
-            try session.setActive(true)
-            let player = try player ?? AVAudioPlayer(data: Self.silentWAV)
-            player.numberOfLoops = -1
-            player.volume = 1
-            self.player = player
-            guard player.play() else {
-                self.player = nil
-                if reason == nil {
-                    onLog?(CWL("后台保持开启失败：系统拒绝播放（类别 {1}，模式 {2}，选项 {3}，路由 {4}）", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
+                try session.setActive(true)
+                player?.stop()
+                player = nil
+            } else {
+                if session.category != .playback && session.category != .playAndRecord {
+                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                } else if session.category == .playback && !session.categoryOptions.contains(.mixWithOthers) {
+                    // CarPlay playback may have selected this category without mixing. Silent
+                    // keep-alive must not request exclusive audio focus from the source iPhone.
+                    try session.setCategory(.playback, mode: session.mode,
+                                            options: session.categoryOptions.union(.mixWithOthers))
                 }
+                try session.setActive(true)
+            }
+            if player == nil { player = try AVAudioPlayer(data: Self.silentWAV) }
+            guard let current = player else {
+                logFailure(session, reason: CWL("播放器重建失败"))
+                return false
+            }
+            current.numberOfLoops = -1
+            current.volume = 1
+            guard current.play() else {
+                logFailure(session, reason: CWL("系统拒绝播放"))
+                player = nil
                 return false
             }
             return true
         } catch {
-            if reason == nil { onLog?(CWL("后台保持开启失败：{1}", [String(describing: error.localizedDescription)])) }
+            logFailure(session, reason: String(describing: error.localizedDescription))
             return false
         }
+    }
+
+    /// 失败详情最多五秒一条：category/options/路由/是否被别的音频占着，一次就能判断是谁抢的。
+    private func logFailure(_ session: AVAudioSession, reason: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastFailureDetail > 5 else { return }
+        lastFailureDetail = now
+        onLog?(CWL("后台保持失败详情：{1}，类别 {2}，模式 {3}，选项 {4}，路由 {5}，其他音频在响 {6}", [
+            reason,
+            String(describing: session.category.rawValue),
+            String(describing: session.mode.rawValue),
+            String(describing: session.categoryOptions.rawValue),
+            session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","),
+            String(describing: session.isOtherAudioPlaying)
+        ]))
     }
 
     /// 44.1 kHz ±1 LSB 抖动：全零采样会被系统当成空闲，A2DP 链路进待机，导航第一句被吞。

@@ -22,7 +22,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var passwordLoadedForSSID: String?
     private let channelField = UITextField()
     private let openNetworkSwitch = UISwitch()
-    private let pictureInPictureButton = UIButton(type: .system)
     private let driveControl = ChoiceMenu(items: [CWL("左舵"), CWL("右舵")])
     private let networkSummary = UILabel()
     private let locationManager = CLLocationManager()
@@ -46,9 +45,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static let customVehicleIconKey = "customVehicleButtonPNG"
     private var customVehicleIcon: Data? { UserDefaults.standard.data(forKey: Self.customVehicleIconKey) }
     private var importingVehicleIcon = false
-    /// 0 = off, 1 = when leaving the app, 2 = as soon as CarPlay shows.
-    private let pictureInPictureTiming = ChoiceMenu(items: [CWL("关闭"), CWL("离开 App 时"), CWL("出画面后立即")])
-    private var didRequestImmediatePiP = false
     /// What the running session was started with; compared against what the head unit reports.
     private var liveDisplay: DisplayPlan?
     /// Automatic restarts for lighter settings in this connection; at most two.
@@ -128,9 +124,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var launchStack: UIStackView?
     private var compactStartWidth: NSLayoutConstraint?
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
-    /// 画中画用的独立小黑画布：浮窗里只放黑帧，不显示车机画面。
-    private let pipCanvas = PiPBlackCanvas()
-    private lazy var pictureInPicture = CarPlayPictureInPicture(canvas: pipCanvas)
     private let keepAlive = BackgroundKeepAlive()
     /// 接收器连续重建次数：三次之后停下等用户。
     private var receiverFailureRestarts = 0
@@ -150,8 +143,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     /// Local frames were dropped in the background; the display needs a new keyframe on return.
     private var skippedLocalVideo = false
-    /// The session survives backgrounding through PiP or the silent keep-alive audio.
-    private var canRunInBackground: Bool { keepAlive.isRunning || pictureInPicture.canKeepSessionInBackground }
+    /// 后台只剩一条命：静音保活音频。画中画已整体移除，手机屏幕和锁屏都不再出现浮窗。
+    private var canRunInBackground: Bool { keepAlive.isRunning }
     private let fullscreenButton = UIButton(type: .system)
     private let videoActions = UIStackView()
     private let passwordStatus = StatusLabel()
@@ -341,16 +334,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationItem.largeTitleDisplayMode = .always
         navigationController?.navigationBar.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 19, weight: .semibold)]
         view.backgroundColor = .systemGroupedBackground
-        // 画中画的图层必须挂在窗口里才算“可见”，所以给它一个 2×2 点的位置；
-        // 加在所有子视图之前，会被导航栏和页面内容盖住，屏幕上留不下可见痕迹。
-        pipCanvas.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pipCanvas)
-        NSLayoutConstraint.activate([
-            pipCanvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pipCanvas.topAnchor.constraint(equalTo: view.topAnchor),
-            pipCanvas.widthAnchor.constraint(equalToConstant: 2),
-            pipCanvas.heightAnchor.constraint(equalToConstant: 2)
-        ])
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
@@ -620,26 +603,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         fullscreenButton.layer.shadowRadius = 8
         fullscreenButton.layer.shadowOffset = CGSize(width: 0, height: 4)
         fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
-        var pipConfig = UIButton.Configuration.plain()
-        pipConfig.image = UIImage(systemName: "pip.enter")
-        pipConfig.baseForegroundColor = Self.pandaBrandBlue
-        pipConfig.background.backgroundColor = Self.pandaBrandBlue.withAlphaComponent(0.10)
-        pipConfig.contentInsets = .zero
-        pipConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
-        pipConfig.cornerStyle = .capsule
-        pictureInPictureButton.configuration = pipConfig
-        pictureInPictureButton.accessibilityLabel = CWL("画中画")
-        NSLayoutConstraint.activate([
-            pictureInPictureButton.widthAnchor.constraint(equalToConstant: 40),
-            pictureInPictureButton.heightAnchor.constraint(equalToConstant: 40)
-        ])
-        pictureInPictureButton.addTarget(self, action: #selector(startPictureInPicture), for: .touchUpInside)
         videoActions.isHidden = true
-        fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
+        fullscreenButton.isHidden = false
         videoActions.tag = 8801
         stack.insertArrangedSubview(videoActions, at: 3)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
-        controlBar.addArrangedSubview(pictureInPictureButton)
         controlBar.axis = .horizontal; controlBar.distribution = .equalSpacing; controlBar.spacing = 0
         controlBar.isHidden = true
         stack.insertArrangedSubview(controlBar, at: 4)
@@ -675,11 +643,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
-            // 只有后台且画中画、静音保活都没有时才丢帧：这时候 iOS 马上会挂起 App。
-            // 反过来，只要还有任一手段撑着，就必须继续解码——一停就没人消费视频流，
+            // 只有后台且静音保活没跑时才丢帧：这时候 iOS 马上会挂起 App。
+            // 反过来，只要保活还在，就必须继续解码——一停就没人消费视频流，
             // 车机端发送缓冲堆满，画面就卡在最后一帧不动了。
             if UIApplication.shared.applicationState == .background,
-               !self.pictureInPicture.canKeepSessionInBackground, !self.keepAlive.isRunning {
+               !self.keepAlive.isRunning {
                 self.skippedLocalVideo = true; return
             }
             // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
@@ -700,17 +668,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true; self.statusLabel.text = CWL("正在显示 CarPlay")
-                    // 有画面才开始铺黑帧：画中画要求内容就绪，早了只是空转。
-                    self.pipCanvas.start()
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
                     self.videoActions.isHidden = false; self.controlBar.isHidden = false
-                    self.pictureInPictureButton.isHidden = false
                     self.log(CWL("视频已送入本机显示层"))
-                    self.updatePictureInPicturePolicy()
                 }
-                self.pictureInPicture.sourceMayBeReady()
             } catch {
                 self.statusLabel.text = CWL("视频显示异常")
                 self.log(CWL("视频显示失败：{1}", [String(describing: error.localizedDescription)]))
@@ -719,9 +682,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoSurface.onLog = { [weak self] in self?.log($0) }
         videoSurface.onKeyframeNeeded = { [weak self] reason in
             guard let self else { return }
-            // In the background without PiP or keep-alive nothing is drawn locally; asking for keyframes then
+            // 后台没有保活时本地什么都不画，这时候要关键帧也没人消费。
             guard UIApplication.shared.applicationState != .background
-                || self.pictureInPicture.canKeepSessionInBackground || self.keepAlive.isRunning else { return }
+                || self.keepAlive.isRunning else { return }
             self.receiver.requestKeyFrame(reason: reason)
         }
         videoSurface.onTouches = { [weak self] points in
@@ -737,27 +700,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log(CWL("在 CarPlay 中点按了 CarWithin 车辆按钮"))
             self.hideFullscreen(); self.revealSettings()
         }
-        pictureInPicture.onLog = { [weak self] in self?.log($0) }
-        pictureInPicture.onFailure = { [weak self] in
-            guard let self, self.running else { return }
-            if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
-            } else {
-                self.statusLabel.text = CWL("画中画未开启，可点「画中画」重试")
-            }
-        }
-        pictureInPicture.onStopped = { [weak self] in
-            guard let self, self.running else { return }
-            if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
-            } else {
-                self.resumeLocalVideo()
-            }
-        }
         keepAlive.onLog = { [weak self] in self?.log($0) }
-        pictureInPicture.onRestore = { [weak self] in
-            self?.hideFullscreen()
-        }
         receiver.onFailure = { [weak self] in self?.handleReceiverFailure() }
         controlBrowser.onLog = { [weak self] in self?.log($0) }
         sameDevice.onStage = { [weak self] message in
@@ -924,7 +867,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         runStatusBarView?.isHidden = !live
         heroCardView?.isHidden = live
         bottomBarView?.isHidden = live
-        // 全屏/画中画与控制条跟着会话显示，不再等首帧（黑屏时也要能点全屏）。
+        // 全屏与控制条跟着会话显示，不再等首帧（黑屏时也要能点全屏）。
         videoActions.isHidden = !live
         controlBar.isHidden = !live
         var config: UIButton.Configuration = live ? .bordered() : .filled()
@@ -1063,9 +1006,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             updatePandaStatus("等待启动 CarPlay · \(address)")
         }
     }
-    @objc private func startPictureInPicture() {
-        if !pictureInPicture.start() { statusLabel.text = CWL("暂时无法开启画中画") }
-    }
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
         let plan = planDisplay()
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
@@ -1199,13 +1139,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             setNeedsUpdateOfHomeIndicatorAutoHidden()
             view.layoutIfNeeded()
         }
-        pictureInPicture.sourceMayBeReady()
     }
 
     private func restoreInlineVideoSurface() {
         inlineVideoContainer.addSubview(videoSurface)
         // 必须关掉 autoresizing mask，否则四条贴边约束会被 mask 生成的那组约束压掉，
-        // videoSurface 的 frame 一直是 zero：内嵌预览全黑、画中画也永远起不来。
+        // videoSurface 的 frame 一直是 zero：内嵌预览全黑。
         // 原来只有 showFullscreen() 里设过这一行，所以"进一次全屏再退出"才能看到画面。
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoConstraints = [
@@ -1308,8 +1247,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshWiFiPresetMenu()
         }
         saveDisplaySettings()
-        UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex != 0, forKey: "pictureInPictureEnabled")
-        UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
         savePandaAddress()
         UserDefaults.standard.set(config.name, forKey: "receiverName")
         return true
@@ -1564,17 +1501,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         applyLayoutMode(animated: true)
         sessionHasVehicleButton = false
         pendingRestartReason = nil
-        pictureInPicture.stop { [weak self] in
-            guard let self, !self.running else { return }
-            if !preservingBackgroundAudio { self.keepAlive.stop() }
-            self.hideFullscreen()
-            self.videoSurface.reset()
-            self.pipCanvas.stop()
-            self.inlineVideoContainer.isHidden = true
-        }
+        if !preservingBackgroundAudio { keepAlive.stop() }
+        hideFullscreen()
+        videoSurface.reset()
+        inlineVideoContainer.isHidden = true
         skippedLocalVideo = false
         videoActions.isHidden = true; controlBar.isHidden = true
-        displayedVideo = false; didRequestImmediatePiP = false
+        displayedVideo = false
         receiver.onListening = nil; sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
@@ -1631,45 +1564,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func willResignActive() {
         guard running else { return }
-        // Normally already running; retry if foreground activation failed.
+        // 锁屏/退到后台只剩静音保活一条命：start() 在已运行时就是一次主动抢回，
+        // 不等两秒轮询。本地解码必须继续，一旦停掉接收端就不再消费视频流，车机几十秒内就卡住。
         if keepAliveSwitch.isOn { keepAlive.start() }
-        // 锁屏/退到后台只交给画中画或静音保活去撑：本地解码必须继续，
-        // 一旦停掉，接收端就不再消费视频流，车机那边几十秒内就会卡住。
-        pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
         refreshNetworkAddresses()
         refreshProjectionActivity()
         runPendingProjectionCommand()
-        pictureInPicture.returnedToForeground()
         receiver.setLocalVideoEnabled(true)
         if running { UIApplication.shared.isIdleTimerDisabled = true }
         resumeLocalVideo()
-        pictureInPicture.contentDidChange()
-        pictureInPicture.sourceMayBeReady()
         if running, keepAliveSwitch.isOn { keepAlive.start() }
         if let reason = pendingRestartReason {
             pendingRestartReason = nil
             restartCarPlay(reason: reason, forPerformance: true)
         }
     }
-    @objc private func pictureInPictureTimingChanged() {
-        UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex, forKey: "pictureInPictureTiming")
-        UserDefaults.standard.set(pictureInPictureTiming.selectedSegmentIndex != 0, forKey: "pictureInPictureEnabled")
-        didRequestImmediatePiP = false
-        pictureInPicture.cancelPendingStart()
-        updatePictureInPicturePolicy()
-    }
-
-    private func updatePictureInPicturePolicy() {
-        let timing = pictureInPictureTiming.selectedSegmentIndex
-        pictureInPicture.setAutomatic(running && displayedVideo && timing != 0)
-        guard running, displayedVideo, timing == 2, !didRequestImmediatePiP,
-              presentedViewController == nil else { return }
-        didRequestImmediatePiP = true
-        _ = pictureInPicture.start()
-    }
-
     // MARK: Follow the head unit
 
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
@@ -1745,9 +1656,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
         if canRunInBackground {
-            log(keepAlive.isRunning ? CWL("App 已进入后台，CarPlay 继续运行") : CWL("App 已进入后台，由画中画保持运行"))
+            log(CWL("App 已进入后台，静音保活在跑，CarPlay 继续运行"))
         } else {
-            log(CWL("App 已进入后台且没有画中画或后台保持，iOS 会挂起 App，已停止 CarPlay"))
+            log(CWL("App 已进入后台且静音保活未运行，iOS 会挂起 App，已停止 CarPlay"))
             stop()
         }
     }
@@ -1785,9 +1696,6 @@ extension ReceiverViewController {
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
         passwordField.isSecureTextEntry = true
         passwordField.textContentType = .password
-        let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
-        pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
-        pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
         for (field, key) in [(pandaAddressField, "pandaAddress")] {
@@ -1946,9 +1854,8 @@ extension ReceiverViewController {
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("车辆名称与按钮"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
                 ]),
-                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
-                    .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
-                    .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
+                SettingsSection(CWL("后台运行"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台只用静音音频保活，不弹出画中画浮窗；后台运行会增加耗电。"), [
+                    .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch)
                 ]),
                 SettingsSection(CWL("诊断"), [
                     .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() }
