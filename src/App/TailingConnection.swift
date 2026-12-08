@@ -211,7 +211,8 @@ final class TailingConnection: @unchecked Sendable {
         }
         try checkLocked()
         guard let mediaSize else { throw TailingError.protocolFailure("车机启动了视频但未协商画面尺寸") }
-        condition.lock(); resuming = false; resumeRounds = 0; condition.unlock()
+        // 此处外层已持有 condition 锁（NSCondition 不可重入），直接赋值。
+        resuming = false; resumeRounds = 0
         UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
         log("车机连接地址 \(targetIP)，PXC 握手及媒体协商通过")
         log("车机媒体协商完成，等待车机逐帧请求")

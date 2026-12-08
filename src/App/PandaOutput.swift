@@ -114,7 +114,7 @@ final class PandaOutput {
         func start() {
             report(CWL("正在连接车机…"))
             onLog(CWL("投屏环境：本机 {1} → 车机 {2}，包名 {3} v{4}，iOS {5}，码率 {6}",
-                [localAddress, targetAddress,
+                [localAddress, targetAddress.isEmpty ? CWL("自动查找") : targetAddress,
                  phoneInfo.package, String(describing: phoneInfo.versionCode),
                  phoneInfo.systemVersion, String(format: "%.1f Mbit/s", Double(bitrate) / 1_000_000)]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
