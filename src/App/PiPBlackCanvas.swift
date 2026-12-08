@@ -76,7 +76,6 @@ final class PiPBlackCanvas: UIView {
             var description: CMVideoFormatDescription?
             let result = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
                                                                       imageBuffer: pixelBuffer,
-                                                                      extensions: nil,
                                                                       formatDescriptionOut: &description)
             guard result == noErr, let description else { throw CanvasError.format(result) }
             format = description
