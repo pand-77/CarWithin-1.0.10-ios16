@@ -5,12 +5,6 @@ import AVFoundation
 final class H264Surface: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     private var display: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
-    var pictureInPictureLayer: AVSampleBufferDisplayLayer { display }
-    var isReadyForPictureInPicture: Bool {
-        guard format != nil, !awaitingKeyframe, !rendererNeedsRecovery, window != nil, !isHidden, !bounds.isEmpty else { return false }
-        if #available(iOS 17.4, *) { return display.isReadyForDisplay }
-        return hasEnqueuedFrame
-    }
     lazy var touchOwnershipGestureRecognizer: UILongPressGestureRecognizer = {
         let gesture = UILongPressGestureRecognizer(target: self, action: #selector(holdTouchOwnership(_:)))
         gesture.minimumPressDuration = 0

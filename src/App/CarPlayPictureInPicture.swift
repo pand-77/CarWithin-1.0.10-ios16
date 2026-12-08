@@ -5,7 +5,7 @@ import UIKit
 /// Coordinates system Picture in Picture for the live CarPlay sample-buffer layer.
 /// PiP is intentionally view-only; UIKit cannot receive arbitrary touches inside the system PiP window.
 final class CarPlayPictureInPicture: NSObject {
-    private let surface: H264Surface
+    private let canvas: PiPBlackCanvas
     private var controller: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
     private var startDeadline: DispatchWorkItem?
@@ -29,12 +29,12 @@ final class CarPlayPictureInPicture: NSObject {
     var onStopped: (() -> Void)?
     var onRestore: (() -> Void)?
 
-    init(surface: H264Surface) {
-        self.surface = surface
+    init(canvas: PiPBlackCanvas) {
+        self.canvas = canvas
         super.init()
         if #available(iOS 17.4, *) {
             NotificationCenter.default.addObserver(self, selector: #selector(sourceReadinessChanged),
-                name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: surface.pictureInPictureLayer)
+                name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: canvas.contentLayer)
         }
     }
 
@@ -67,7 +67,7 @@ final class CarPlayPictureInPicture: NSObject {
         // The audio session must be active before AVKit creates the controller on several iOS
         // releases; creating it in viewDidLoad (before any playback) made PiP unreliable.
         let source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: surface.pictureInPictureLayer,
+            sampleBufferDisplayLayer: canvas.contentLayer,
             playbackDelegate: self)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = self
@@ -147,7 +147,7 @@ final class CarPlayPictureInPicture: NSObject {
             onLog?(CWL("画中画启动被忽略：活动={1}，启动中={2}，等待就绪={3}，等待系统={4}", [String(describing: isActive), String(describing: isStarting), String(describing: waitingForReadiness), String(describing: awaitingSystemStart)]))
             return true
         }
-        onLog?(CWL("请求画中画：图层就绪={1}，系统允许={2}，App={3}", [String(describing: surface.isReadyForPictureInPicture), String(describing: controller.isPictureInPicturePossible), String(describing: UIApplication.shared.applicationState.rawValue)]))
+        onLog?(CWL("请求画中画：图层就绪={1}，系统允许={2}，App={3}", [String(describing: canvas.isReady), String(describing: controller.isPictureInPicturePossible), String(describing: UIApplication.shared.applicationState.rawValue)]))
         acceptsStarts = true
         prepareAudioSession()
         waitingForReadiness = true
@@ -157,7 +157,7 @@ final class CarPlayPictureInPicture: NSObject {
     }
 
     func sourceMayBeReady() {
-        guard waitingForReadiness, let controller, surface.isReadyForPictureInPicture,
+        guard waitingForReadiness, let controller, canvas.isReady,
               controller.isPictureInPicturePossible, UIApplication.shared.applicationState == .active else { return }
         waitingForReadiness = false
         isStarting = true
@@ -304,7 +304,7 @@ extension CarPlayPictureInPicture: AVPictureInPictureControllerDelegate {
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        onLog?(CWL("系统画中画即将关闭：活动={1}，图层就绪={2}，App={3}，启动中={4}", [String(describing: pictureInPictureController.isPictureInPictureActive), String(describing: surface.isReadyForPictureInPicture), String(describing: UIApplication.shared.applicationState.rawValue), String(describing: isStarting)]))
+        onLog?(CWL("系统画中画即将关闭：活动={1}，图层就绪={2}，App={3}，启动中={4}", [String(describing: pictureInPictureController.isPictureInPictureActive), String(describing: canvas.isReady), String(describing: UIApplication.shared.applicationState.rawValue), String(describing: isStarting)]))
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {

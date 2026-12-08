@@ -128,7 +128,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var launchStack: UIStackView?
     private var compactStartWidth: NSLayoutConstraint?
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
-    private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
+    /// 画中画用的独立小黑画布：浮窗里只放黑帧，不显示车机画面。
+    private let pipCanvas = PiPBlackCanvas()
+    private lazy var pictureInPicture = CarPlayPictureInPicture(canvas: pipCanvas)
     private let keepAlive = BackgroundKeepAlive()
     /// 接收器连续重建次数：三次之后停下等用户。
     private var receiverFailureRestarts = 0
@@ -339,6 +341,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationItem.largeTitleDisplayMode = .always
         navigationController?.navigationBar.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 19, weight: .semibold)]
         view.backgroundColor = .systemGroupedBackground
+        // 画中画的图层必须挂在窗口里才算“可见”，所以给它一个 2×2 点的位置；
+        // 加在所有子视图之前，会被导航栏和页面内容盖住，屏幕上留不下可见痕迹。
+        pipCanvas.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pipCanvas)
+        NSLayoutConstraint.activate([
+            pipCanvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pipCanvas.topAnchor.constraint(equalTo: view.topAnchor),
+            pipCanvas.widthAnchor.constraint(equalToConstant: 2),
+            pipCanvas.heightAnchor.constraint(equalToConstant: 2)
+        ])
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
@@ -688,6 +700,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true; self.statusLabel.text = CWL("正在显示 CarPlay")
+                    // 有画面才开始铺黑帧：画中画要求内容就绪，早了只是空转。
+                    self.pipCanvas.start()
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
@@ -1191,7 +1205,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func restoreInlineVideoSurface() {
         inlineVideoContainer.addSubview(videoSurface)
         // 必须关掉 autoresizing mask，否则四条贴边约束会被 mask 生成的那组约束压掉，
-        // videoSurface 的 frame 一直是 zero：内嵌预览全黑、isReadyForPictureInPicture 也永远为假。
+        // videoSurface 的 frame 一直是 zero：内嵌预览全黑、画中画也永远起不来。
         // 原来只有 showFullscreen() 里设过这一行，所以"进一次全屏再退出"才能看到画面。
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         inlineVideoConstraints = [
@@ -1555,6 +1569,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !preservingBackgroundAudio { self.keepAlive.stop() }
             self.hideFullscreen()
             self.videoSurface.reset()
+            self.pipCanvas.stop()
             self.inlineVideoContainer.isHidden = true
         }
         skippedLocalVideo = false
@@ -1782,7 +1797,12 @@ extension ReceiverViewController {
         }
         pandaFixedIPSwitch.isOn = defaults.object(forKey: "pandaFixedIP") as? Bool ?? true
         pandaFixedIPSwitch.addTarget(self, action: #selector(pandaFixedIPChanged), for: .valueChanged)
-        let savedPandaBitrate = PandaBitrate(rawValue: defaults.integer(forKey: "pandaBitrate")) ?? .auto
+        // 首次安装默认 6 Mbit/s：1024×496 静态界面 4.5 已经看不出差别，6 给导航拖动留余量，
+        // 又比 8 省 25% 车机热点空口。旧版本存过 12/15/18/24/30，这些档已移除：落到 8。
+        let storedBitrate = defaults.object(forKey: "pandaBitrate") as? Int
+        let savedPandaBitrate = storedBitrate.flatMap {
+            PandaBitrate(rawValue: $0) ?? ($0 > PandaBitrate.m8.rawValue ? .m8 : .auto)
+        } ?? .m6
         pandaBitrateControl.selectedSegmentIndex = PandaBitrate.allCases.firstIndex(of: savedPandaBitrate) ?? 0
         pandaBitrateControl.addTarget(self, action: #selector(pandaQualityChanged), for: .valueChanged)
         let savedPandaProfile = PandaEncodeProfile(rawValue: defaults.integer(forKey: "pandaEncodeProfile")) ?? .baseline

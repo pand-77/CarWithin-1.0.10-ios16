@@ -39,6 +39,15 @@ final class TailingConnection: @unchecked Sendable {
     private let condition = NSCondition()
     private var resources: [TailingSocket] = []
     private var timers: [DispatchSourceTimer] = []
+    /// 入站监听口单独存：会话断了也只换会话 socket，监听一直绑着。
+    /// 原来每轮重连都拆监听再重绑，出现 50~60 ms 的空窗；车机正好在这个窗口来连 10710
+    /// 就会吃 ECONNREFUSED 并自己退避，这正是回连固定卡 2~3 秒的来源。
+    private var listeners: [TailingSocket] = []
+    /// 会话代次：拆会话时 +1，旧 socket 线程里迟到的错误按旧代次丢弃，不会误杀新一轮。
+    private var generation = 0
+    /// 自动查找失败时改直连上次成功地址；连续 6 次不行就回去自动查找，避免车机换 IP 后被缓存卡死。
+    private var usedCachedAddress = false
+    private var cachedAddressAttempts = 0
     private var closed = false
     private var announcesStop = true
     private var closeComplete = false
@@ -73,7 +82,47 @@ final class TailingConnection: @unchecked Sendable {
         self.log = log
     }
 
+    /// 绑定 10922/10711/10710 与旁听口；已经绑过就什么都不做。返回是否是本次新绑的。
     @discardableResult
+    private func ensureListeners() throws -> Bool {
+        condition.lock()
+        let already = !listeners.isEmpty || closed
+        condition.unlock()
+        guard !already else { return false }
+        var servers: [(UInt16, TailingSocket)] = []
+        for port in [ports.control, ports.auxiliary, ports.video] {
+            let server = try TailingSocket.create()
+            do { try server.listen(localIP: localIP, port: port) }
+            catch { server.close(); servers.forEach { $0.1.close() }; throw error }
+            servers.append((port, server))
+        }
+        // 旁听 10810/10811/10920/10921：只确认车机会不会走另一家的端口布局，不参与协商。
+        for extra in [UInt16(10810), UInt16(10811), UInt16(10920), UInt16(10921)]
+        where extra != ports.control && extra != ports.auxiliary && extra != ports.video {
+            guard let server = try? TailingSocket.create() else { continue }
+            do { try server.listen(localIP: localIP, port: extra) }
+            catch { server.close(); continue }
+            log("旁听 TCP\(extra) 已就绪（只记录，不参与协商）")
+            servers.append((extra, server))
+        }
+        condition.lock()
+        if closed {
+            condition.unlock()
+            servers.forEach { $0.1.close() }
+            throw TailingError.closed
+        }
+        listeners = servers.map { $0.1 }
+        condition.unlock()
+        for (port, server) in servers {
+            if port == ports.control || port == ports.auxiliary || port == ports.video {
+                DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
+            } else {
+                DispatchQueue.global(qos: .userInitiated).async { [self] in observe(server, port: port) }
+            }
+        }
+        return true
+    }
+
     func start() throws -> InstrumentFrameSize {
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
@@ -89,24 +138,8 @@ final class TailingConnection: @unchecked Sendable {
         }
         try checkHealth()
         // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
-        var listeners: [(UInt16, TailingSocket)] = []
-        for port in [ports.control, ports.auxiliary, ports.video] {
-            let server = try tracked(TailingSocket.create())
-            try server.listen(localIP: localIP, port: port)
-            listeners.append((port, server))
-        }
-        for (port, server) in listeners {
-            DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
-        }
-        log("车机 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
-        // 旁听 10920/10921：只确认车机会不会走另一家的端口布局，不参与协商。
-        for extra in [UInt16(10810), UInt16(10811), UInt16(10920), UInt16(10921)]
-        where extra != ports.control && extra != ports.auxiliary && extra != ports.video {
-            guard let server = try? TailingSocket.create() else { continue }
-            do { try server.listen(localIP: localIP, port: extra) }
-            catch { server.close(); continue }
-            log("旁听 TCP\(extra) 已就绪（只记录，不参与协商）")
-            DispatchQueue.global(qos: .userInitiated).async { [self] in observe(server, port: extra) }
+        if try ensureListeners() {
+            log("车机 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
         }
         let announcement: TailingSocket?
         if let discoveredSocket { announcement = discoveredSocket }
@@ -219,8 +252,9 @@ final class TailingConnection: @unchecked Sendable {
         closed = true
         let sockets = resources
         let pendingTimers = timers
+        let servers = listeners
         let reverse = (failure == nil && announcesStop) ? reverseControl : nil
-        resources.removeAll(); timers.removeAll()
+        resources.removeAll(); timers.removeAll(); listeners.removeAll()
         condition.broadcast()
         condition.unlock()
         pendingTimers.forEach { $0.cancel() }
@@ -233,6 +267,7 @@ final class TailingConnection: @unchecked Sendable {
             }
         }
         sockets.forEach { $0.close() }
+        servers.forEach { $0.close() }
         condition.lock()
         closeComplete = true
         condition.broadcast()
@@ -245,6 +280,51 @@ final class TailingConnection: @unchecked Sendable {
         if closed { socket.close(); throw TailingError.closed }
         resources.append(socket)
         return socket
+    }
+
+    /// 只结束本轮会话的 socket 与定时器，入站监听口保持绑定。
+    private func closeSessionOnly() {
+        condition.lock()
+        let sockets = resources
+        let pendingTimers = timers
+        resources.removeAll(); timers.removeAll()
+        heartbeatTimer = nil
+        video = nil; reverseControl = nil
+        condition.broadcast()
+        condition.unlock()
+        pendingTimers.forEach { $0.cancel() }
+        sockets.forEach { $0.close() }
+    }
+
+    /// 重连循环用：代次 +1 让旧 socket 线程迟到的错误作废，清空会话状态后直接再握手。
+    /// 监听口不动，所以车机随时敲门都能连上，不会因为端口被拆而吃 refused 再退避。
+    func prepareForRetry() {
+        condition.lock()
+        generation += 1
+        failure = nil
+        announcesStop = true
+        // 上一轮如果走的是缓存地址，就把它清掉，由调用方决定这一轮还直连还是回去自动查找。
+        if usedCachedAddress { targetIP = ""; usedCachedAddress = false }
+        signedHUID = nil; video = nil; reverseControl = nil
+        mediaStarted = false; mediaSize = nil; sentH264Prefix = false
+        heartbeatFastUntil = 0; heartbeatFastLogged = false
+        condition.unlock()
+        closeSessionOnly()
+    }
+
+    /// 断链后没有车机地址时，先按上次成功地址直连，跳过 10930 自动查找。
+    func useCachedAddressIfAllowed() {
+        condition.lock()
+        let empty = targetIP.isEmpty
+        condition.unlock()
+        guard empty, cachedAddressAttempts < 6,
+              let cached = UserDefaults.standard.string(forKey: "pandaLastGoodIP"), !cached.isEmpty else { return }
+        condition.lock()
+        targetIP = cached
+        usedCachedAddress = true
+        cachedAddressAttempts += 1
+        condition.unlock()
+        log(CWL("车机重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
     }
 
     /// 输入诊断：按字节打印车机发来的输入帧，用来确认按键/触摸的真实格式。
@@ -276,6 +356,7 @@ final class TailingConnection: @unchecked Sendable {
         do {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
+                condition.lock(); let gen = generation; condition.unlock()
                 log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
                     condition.lock()
@@ -292,7 +373,8 @@ final class TailingConnection: @unchecked Sendable {
                             let channel = port == ports.auxiliary ? CWL("媒体控制 TCP{1}", [String(describing: port)]) : CWL("会话控制 TCP{1}", [String(describing: port)])
                             // 8 ms 断开是被拒，200 ms 断开是在等超时，两者含义完全不同。
                             log("\(channel) 断开：存活 \(Int(Date().timeIntervalSince(began) * 1000)) ms（\(error.localizedDescription)）")
-                            fail(TailingError.channel(channel, error))
+                            // 拆会话时旧 socket 也会在这里抛错，按代次丢弃，别误杀新一轮。
+                            fail(TailingError.channel(channel, error), generation: gen)
                         }
                     }
                 }
@@ -598,12 +680,17 @@ final class TailingConnection: @unchecked Sendable {
         if closed { throw TailingError.closed }
     }
 
-    private func fail(_ error: Error) {
+    private func fail(_ error: Error, generation gen: Int? = nil) {
         condition.lock()
+        if let gen, gen != generation {
+            condition.unlock()
+            return
+        }
         announcesStop = false
         let shouldFail = !closed && failure == nil
         if shouldFail { failure = error }
         condition.unlock()
-        if shouldFail { close() }
+        // 失败只拆本轮会话，监听口留着：车机回来时端口仍然开着。
+        if shouldFail { closeSessionOnly() }
     }
 }

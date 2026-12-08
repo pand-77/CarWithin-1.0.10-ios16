@@ -16,8 +16,8 @@ final class PandaOutput {
                requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
-        // 手动档直接采用用户选的 Mbit/s；上限 24 Mbit/s 是为了压住帧率抖动。
-        let automatic = min(24_000_000, Int((Double(frameRate.bitrate) * profile.bitrateScale).rounded()))
+        // 手动档直接采用用户选的 Mbit/s；上限跟手动档一样停在 8 Mbit/s。
+        let automatic = min(8_000_000, Int((Double(frameRate.bitrate) * profile.bitrateScale).rounded()))
         let bitrate = bitrateOverride ?? automatic
         let level: CFString = encodeProfile == .main
             ? kVTProfileLevel_H264_Main_AutoLevel
@@ -59,13 +59,8 @@ final class PandaOutput {
         private var decodeError: Error?
         private var encoded: Result<H264EncodedFrame, Error>?
 
-        private var connection: TailingConnection
-        // 连接参数留档：车机拆掉 TCP 后旧对象已 closed，重连必须新建一个。
-        private let localIP: String
-        private let targetIP: String
-        private let profile: TailingDisplayProfile
-        private let phone: TailingPhoneInfo
-        private let onInput: ((PandaInputEvent) -> Void)?
+        /// 一条连接跑完整个会话：断链只拆会话、重新握手，不再重建对象。
+        private let connection: TailingConnection
         private let frameRate: PandaFrameRate
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
@@ -87,8 +82,6 @@ final class PandaOutput {
         private var sentPicture = false
         private var status = ""
         private var connectedAt = 0.0
-        /// 直连缓存地址连续失败的次数；超过上限就回到自动查找，避免车机换 IP 后被缓存卡死。
-        private var directFailures = 0
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
              frameRate: PandaFrameRate,
@@ -103,11 +96,6 @@ final class PandaOutput {
             self.prioritizeQuality = prioritizeQuality
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
-            self.localIP = localAddress
-            self.targetIP = targetAddress
-            self.profile = profile
-            self.phone = phone
-            self.onInput = onInput
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, onInput: onInput, log: onLog)
             self.onState = onState
@@ -133,22 +121,18 @@ final class PandaOutput {
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
-                        if targetIP.isEmpty { directFailures += 1 }
                         onLog(CWL("车机链路中断：{1}，第 {2} 次重连", [String(describing: error.localizedDescription), String(describing: attempt)]))
                         if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()
-                        connection.close()
-                        // 半连接（车机只连了 10711）实测全部发生在断链后 1~4 秒内连续重连时，
-                        // 给车机 1.2 秒释放旧会话再重新监听，第二次起 2 秒封顶。
-                        // 退避不再等 1.2 秒：车机主动发过停止投屏时旧会话已干净关闭，
-                        // 端口越早重新监听，用户快速点回来才越可能一次连上。
-                        // 极短退避的代价是万一撞上半连接，靠 start() 里 6 秒的 10710 看门狗兜底重来。
-                        // attempt 在 catch 里已经先 +1，所以这里首轮就是 0.05 秒。
+                        // 只拆会话 socket，10922/10711/10710 的监听一直绑着再握手。
+                        // 以前每轮都 close() 重建，端口会出现 50~60 ms 空窗，车机正好撞上就吃
+                        // ECONNREFUSED、自己退避 2 秒再来，回连因此固定卡在 2~3 秒。
+                        connection.prepareForRetry()
+                        connection.useCachedAddressIfAllowed()
                         let backoff = min(0.05 * Double(attempt), 0.3)
-                        onLog(String(format: CWL("退避 %.0f ms 后重新监听车机端口"), backoff * 1000))
+                        onLog(String(format: CWL("退避 %.0f ms 后重新握手"), backoff * 1000))
                         Thread.sleep(forTimeInterval: backoff)
-                        connection = makeConnection()
                     }
                 }
                 connection.close()
@@ -156,23 +140,11 @@ final class PandaOutput {
             }
         }
 
-        private func makeConnection() -> TailingConnection {
-            var target = targetIP
-            if target.isEmpty, directFailures < 6,
-               let cached = UserDefaults.standard.string(forKey: "pandaLastGoodIP"), !cached.isEmpty {
-                target = cached
-                onLog(CWL("车机重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
-            }
-            return TailingConnection(localIP: localIP, targetIP: target, profile: profile, phone: phone,
-                onInput: onInput, log: onLog)
-        }
-
         // 一次完整的“连接 + 推流”尝试；抛错交给 start() 的保活循环重连。
         private func runOnce() throws {
             let size = try connection.start()
             guard active else { return }
             connectedAt = ProcessInfo.processInfo.systemUptime
-            directFailures = 0
             report("车机已连接 · \(size)，等待 CarPlay 画面…")
             if active {
                 onLog("车机使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")

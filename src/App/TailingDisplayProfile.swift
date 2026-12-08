@@ -11,9 +11,10 @@ enum PandaFrameRate: Int, Sendable {
 
 /// 车机输出的编码码率。自动档按 profile 的像素倍率从 2.5 Mbit/s 起算并随帧率放大；
 /// 手动档直接给定值。码率越高越清晰，也越吃车机 Wi-Fi 和解码能力。
-/// 自动档在 30 FPS 下只有 4.5 Mbit/s，桌面文字偏紧，所以 4–12 之间补了 6 和 8 两档。
+/// 自动档在 30 FPS 下只有 4.5 Mbit/s，桌面文字偏紧，所以 4–8 之间补了 6 和 8 两档，默认 6。
 enum PandaBitrate: Int, CaseIterable, Sendable {
-    case auto = 0, m2 = 2, m3 = 3, m6 = 6, m8 = 8, m12 = 12, m15 = 15, m18 = 18, m24 = 24, m30 = 30
+    // 上限压在 8：1024×496 静态界面 8 Mbit/s 就已是过剩，更高的档只有白占车机热点带宽。
+    case auto = 0, m2 = 2, m3 = 3, m6 = 6, m8 = 8
 
     var title: String { self == .auto ? CWL("自动（随帧率）") : "\(rawValue) Mbit/s" }
     var bitsPerSecond: Int? { self == .auto ? nil : rawValue * 1_000_000 }
