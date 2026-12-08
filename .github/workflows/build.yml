@@ -83,7 +83,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mini
-          path: CarWithin-*-ios16-unsigned.ipa
+          # 产物名已改成 mini-<版本>.ipa，这里必须跟着改，
+          # 写死旧名的话 upload-artifact 匹配不到文件，页面上就没有可下载项。
+          path: mini-*.ipa
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: always()
