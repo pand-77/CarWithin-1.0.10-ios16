@@ -1790,7 +1790,6 @@ extension ReceiverViewController {
         UserDefaults.standard.set(nameField.text ?? "CarWithin", forKey: "receiverName")
         savePandaAddress()
         refreshNetworkSummary(); refreshVideoOutputSummary(); updateVideoAspect()
-        updatePictureInPicturePolicy()
     }
 
     private var editingLockedFooter: String? { running ? CWL("CarPlay 运行中，停止后才能修改这些设置。") : nil }
