@@ -27,6 +27,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 版本号按「自 1.0 基线以来的提交数」算，浅克隆数不出来
+          fetch-depth: 0
+
+      # 版本规则：基线 tag 1.0，之后每推一次代码，次版本 +1 → 1.1、1.2、1.3…
+      # 括号里的 build 号用 run 号，同一个次版本重跑也能分清是哪一次构建。
+      - name: Stamp version
+        shell: bash
+        run: |
+          set -e
+          MINOR=$(git rev-list --count 1.0..HEAD 2>/dev/null || echo 0)
+          V="1.${MINOR}"
+          echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" src/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" src/App/Info.plist
+          echo "version: $V ($GITHUB_RUN_NUMBER)"
 
       - name: Stage CarPlay identity
         run: python3 tools/stage_identity.py src
@@ -58,14 +74,16 @@ jobs:
           set -e
           rm -rf out && mkdir -p out/Payload
           cp -R src/build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
-          cd out && zip -qry ../CarWithin-1.0.10-ios16-unsigned.ipa Payload
+          IPA="mini-${APP_VERSION}.ipa"
+          cd out && zip -qry "../$IPA" Payload
           cd ..
-          ls -lh CarWithin-1.0.10-ios16-unsigned.ipa
+          ls -lh "$IPA"
+          echo "IPA_NAME=$IPA" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CarWithin-ios16-unsigned
-          path: CarWithin-1.0.10-ios16-unsigned.ipa
+          name: mini
+          path: CarWithin-*-ios16-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         if: always()

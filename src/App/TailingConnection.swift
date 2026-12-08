@@ -28,7 +28,7 @@ struct TailingPorts {
 
 /// 熊猫 MINI 车机的 PXC H.264 投屏会话。
 final class TailingConnection: @unchecked Sendable {
-    private let localIP: String
+    private var localIP: String
     private var targetIP: String
     private let profile: TailingDisplayProfile
     private let phone: TailingPhoneInfo
@@ -95,6 +95,35 @@ final class TailingConnection: @unchecked Sendable {
         self.log = log
     }
 
+    /// 重取本机 Wi‑Fi 地址。换网、掉线重连、DHCP 续租之后旧地址可能已经不在网卡上，
+    /// 继续往旧地址绑监听会一直 EADDRNOTAVAIL（49），车机敲不进来，表现为永远不出画面。
+    /// 地址真的变了就关掉旧监听，交给 ensureListeners 按新地址重绑。
+    @discardableResult
+    private func refreshLocalAddress() -> Bool {
+        guard let current = ReceiverConfiguration.wifiIPv4Address() else {
+            // Wi‑Fi 已经掉了：旧监听口绑在一个不存在的地址上，谁也敲不进来，直接拆掉等恢复。
+            condition.lock()
+            let stale = listeners
+            listeners.removeAll()
+            condition.unlock()
+            if !stale.isEmpty {
+                stale.forEach { $0.close() }
+                log(CWL("本机没有 Wi‑Fi 地址（可能已断开），已拆掉旧监听，等待 Wi‑Fi 恢复"))
+            }
+            return false
+        }
+        guard current != localIP else { return false }
+        condition.lock()
+        let previous = localIP
+        localIP = current
+        let staleServers = listeners
+        listeners.removeAll()
+        condition.unlock()
+        staleServers.forEach { $0.close() }
+        log(CWL("本机 Wi‑Fi 地址已变化：{1} → {2}，监听口按新地址重绑", [previous, current]))
+        return true
+    }
+
     /// 绑定 10922/10711/10710 与旁听口；已经绑过就什么都不做。返回是否是本次新绑的。
     @discardableResult
     private func ensureListeners() throws -> Bool {
@@ -157,10 +186,18 @@ final class TailingConnection: @unchecked Sendable {
             discoveredSocket = discovered.socket
             log("车机发现车机候选地址 \(targetIP)，正在验证 PXC 投屏请求")
         }
+        // 每轮先核对本机地址：地址变了旧监听口就没用了，重绑到新地址上。
+        refreshLocalAddress()
         try checkHealth()
         // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
-        if try ensureListeners() {
-            milestone("监听就绪 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，等待车机协商")
+        do {
+            if try ensureListeners() {
+                milestone("监听就绪 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，等待车机协商")
+            }
+        } catch {
+            // 绑定失败（多为 49 地址不可用）不当作致命：刷新地址后再绑一次，还不行才抛。
+            guard refreshLocalAddress() else { throw error }
+            try ensureListeners()
         }
         var announcement: TailingSocket?
         if resume {
