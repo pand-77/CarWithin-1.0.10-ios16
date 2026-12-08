@@ -1665,7 +1665,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
     private func log(_ message: String) {
         let timestamp = logClock.string(from: Date())
-        lines.append("\(timestamp)  \(message)"); if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+        lines.append("\(timestamp)  \(message)")
+        // 200 行只够装两三次回连，一长会话就把开头（本机/车机地址、首帧时刻）挤掉，
+        // 上次那份日志缺车机 IP 就是这个原因。文件里是全量的，屏幕缓冲放宽到 600 行。
+        if lines.count > 600 { lines.removeFirst(lines.count - 600) }
         if logView.window != nil {
             logView.text = lines.joined(separator: "\n")
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }

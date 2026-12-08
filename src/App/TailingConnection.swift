@@ -72,6 +72,19 @@ final class TailingConnection: @unchecked Sendable {
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
+    /// 断链后的一轮是「续连」：车机已经知道我们，跳过 10930 公告与自动查找，
+    /// 直接在已绑好的监听口等它回来。10930 连不上时每次都要白等 1~3 秒超时，
+    /// 这段超时全压在回连时间里，跳过它是最省的一步。
+    private var resuming = false
+    /// 连续续连失败的轮数：三轮都等不到车机，说明缓存的车机地址可能已经失效，
+    /// 回去做一次完整发现，免得一直对着一个死地址空等。
+    private var resumeRounds = 0
+    /// 本轮起点：所有里程碑都按它计毫秒，日志里能直接读出卡在哪一节。
+    private var roundStart: TimeInterval = 0
+    private func milestone(_ text: String) {
+        let ms = roundStart == 0 ? -1 : Int((ProcessInfo.processInfo.systemUptime - roundStart) * 1000)
+        log("\(text)（+ms=\(ms)）")
+    }
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -124,10 +137,18 @@ final class TailingConnection: @unchecked Sendable {
     }
 
     func start() throws -> InstrumentFrameSize {
+        roundStart = ProcessInfo.processInfo.systemUptime
         let loaded = try identityProvider()
-        condition.lock(); identity = loaded; condition.unlock()
+        condition.lock(); identity = loaded
+        // 续连要求手上已有车机地址；地址没了、或连续三轮都没等到车机，就回去走完整流程。
+        let resume = resuming && !targetIP.isEmpty && resumeRounds <= 3
+        if resuming && !resume { targetIP = ""; resuming = false }
+        condition.unlock()
+        milestone(resume
+            ? "续连开始：跳过 10930 公告，等车机回到已绑监听口（本机 \(localIP)，车机 \(targetIP)）"
+            : "新建会话：本机 \(localIP)，车机 \(targetIP.isEmpty ? "自动查找" : targetIP)")
         var discoveredSocket: TailingSocket?
-        if targetIP.isEmpty {
+        if !resume, targetIP.isEmpty {
             log("车机正在自动查找车机 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
@@ -139,10 +160,13 @@ final class TailingConnection: @unchecked Sendable {
         try checkHealth()
         // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
         if try ensureListeners() {
-            log("车机 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
+            milestone("监听就绪 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，等待车机协商")
         }
-        let announcement: TailingSocket?
-        if let discoveredSocket { announcement = discoveredSocket }
+        var announcement: TailingSocket?
+        if resume {
+            // 续连不碰公告口：它只是可选口子，车机拒连时还得白等 1~3 秒超时。
+            milestone("续连跳过 10930 公告口")
+        } else if let discoveredSocket { announcement = discoveredSocket }
         else {
             let candidate = try tracked(TailingSocket.create())
             do {
@@ -150,7 +174,10 @@ final class TailingConnection: @unchecked Sendable {
                 announcement = candidate
             } catch {
                 candidate.close()
-                throw error
+                // 10930 只是公告口：车机拒连（61）或超时都不代表链路坏了。
+                // 以前这里直接 throw，重试循环会立刻拆会话，日志里就出现「每 1.3 秒中断一次」
+                // 却仍在出帧的怪现象。
+                milestone("车机未接受公告口（\(error.localizedDescription)），跳过公告继续等车机回连")
             }
         }
         defer { announcement?.close() }
@@ -184,6 +211,7 @@ final class TailingConnection: @unchecked Sendable {
         }
         try checkLocked()
         guard let mediaSize else { throw TailingError.protocolFailure("车机启动了视频但未协商画面尺寸") }
+        condition.lock(); resuming = false; resumeRounds = 0; condition.unlock()
         UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
         log("车机连接地址 \(targetIP)，PXC 握手及媒体协商通过")
         log("车机媒体协商完成，等待车机逐帧请求")
@@ -200,6 +228,7 @@ final class TailingConnection: @unchecked Sendable {
         let packet = try TailingProtocol.h264(accessUnit, includePrefix: !sentH264Prefix)
         do {
             try socket.write(packet)
+            if !sentH264Prefix { milestone("首个 H.264 访问单元已发送") }
             sentH264Prefix = true
         } catch {
             throw terminalError(or: TailingError.channel(CWL("发送 H.264"), error))
@@ -308,6 +337,8 @@ final class TailingConnection: @unchecked Sendable {
         signedHUID = nil; video = nil; reverseControl = nil
         mediaStarted = false; mediaSize = nil; sentH264Prefix = false
         heartbeatFastUntil = 0; heartbeatFastLogged = false
+        resuming = true
+        resumeRounds += 1
         condition.unlock()
         closeSessionOnly()
     }
@@ -357,7 +388,7 @@ final class TailingConnection: @unchecked Sendable {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 condition.lock(); let gen = generation; condition.unlock()
-                log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
+                milestone("车机已回连 TCP\(port)")
                 if port == ports.video {
                     condition.lock()
                     if video == nil && !closed { video = socket; condition.broadcast() }
@@ -468,7 +499,7 @@ final class TailingConnection: @unchecked Sendable {
                     payload: try TailingProtocol.json(["cnt": 0, "list": [[String: Any]]()])))
                 burst.append(try TailingProtocol.control(0x70000000))
                 try socket.write(burst)
-                log("媒体就绪 0x10610（\(request.payload.count) 字节）→ 已合并回 0x10611、应用列表并补发保活")
+                milestone("媒体就绪 0x10610（\(request.payload.count) 字节）→ 已合并回 0x10611、应用列表并补发保活")
                 continue
             case 0x10600:
                 // 车机切页面的通知：16 字节头（含时间戳与自增序号）+ JSON 页面列表。

@@ -61,6 +61,11 @@ final class PandaOutput {
 
         /// 一条连接跑完整个会话：断链只拆会话、重新握手，不再重建对象。
         private let connection: TailingConnection
+        /// 环境快照用：本机与车机地址、包名版本、iOS 版本。诊断日志开头打一次，
+        /// 换网、换车、换手机之后能一眼看出这次跑在什么环境里。
+        private let localAddress: String
+        private let targetAddress: String
+        private let phoneInfo: TailingPhoneInfo
         private let frameRate: PandaFrameRate
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
@@ -96,6 +101,9 @@ final class PandaOutput {
             self.prioritizeQuality = prioritizeQuality
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
+            self.localAddress = localAddress
+            self.targetAddress = targetAddress
+            self.phoneInfo = phone
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, onInput: onInput, log: onLog)
             self.onState = onState
@@ -105,6 +113,10 @@ final class PandaOutput {
 
         func start() {
             report(CWL("正在连接车机…"))
+            onLog(CWL("投屏环境：本机 {1} → 车机 {2}，包名 {3} v{4}，iOS {5}，码率 {6}",
+                [localAddress, targetAddress,
+                 phoneInfo.package, String(describing: phoneInfo.versionCode),
+                 phoneInfo.systemVersion, String(format: "%.1f Mbit/s", Double(bitrate) / 1_000_000)]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
                 while active {
@@ -121,7 +133,13 @@ final class PandaOutput {
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
-                        onLog(CWL("车机链路中断：{1}，第 {2} 次重连", [String(describing: error.localizedDescription), String(describing: attempt)]))
+                        // 断链到重连的间隔、以及这条错误属于哪个出口（10930/绑定/读超时），
+                        // 一起记下来。以前只有一句话，分不清是公告口被拒还是真断链。
+                        let alive: String
+                        if connectedAt > 0 {
+                            alive = String(format: CWL("，上次连接维持 %.1f 秒"), ProcessInfo.processInfo.systemUptime - connectedAt)
+                        } else { alive = "" }
+                        onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
                         if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()
