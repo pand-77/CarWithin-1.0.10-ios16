@@ -28,7 +28,7 @@ struct TailingPorts {
 
 /// 熊猫 MINI 车机的 PXC H.264 投屏会话。
 final class TailingConnection: @unchecked Sendable {
-    private let localIP: String
+    private var localIP: String
     private var targetIP: String
     private let profile: TailingDisplayProfile
     private let phone: TailingPhoneInfo
@@ -82,6 +82,45 @@ final class TailingConnection: @unchecked Sendable {
         self.log = log
     }
 
+    /// 重取本机 Wi-Fi 地址。换网、掉线重连、DHCP 续租之后旧地址可能已经不在网卡上，
+    /// 继续往旧地址绑监听会一直 EADDRNOTAVAIL（49），车机敲不进来，表现为永远不出画面。
+    /// 地址真的变了就关掉旧监听，交给 ensureListeners 按新地址重绑。
+    @discardableResult
+    private func refreshLocalAddress() -> Bool {
+        guard let current = ReceiverConfiguration.wifiIPv4Address() else {
+            // Wi-Fi 已经掉了：旧监听口绑在一个不存在的地址上，谁也敲不进来，直接拆掉等恢复。
+            condition.lock()
+            let stale = listeners
+            listeners.removeAll()
+            condition.unlock()
+            if !stale.isEmpty {
+                stale.forEach { $0.close() }
+                log(CWL("本机没有 Wi-Fi 地址（可能已断开），已拆掉旧监听，等待 Wi-Fi 恢复"))
+            }
+            return false
+        }
+        guard current != localIP else { return false }
+        condition.lock()
+        let previous = localIP
+        localIP = current
+        let staleServers = listeners
+        listeners.removeAll()
+        // 换网之后车机地址基本一定跟着变（192.168.0.1 → 192.168.31.1 这种）。
+        // 留着旧缓存会让重连先对着死地址试 6 轮，日志里那 35 次 192.168.31.244:0 就是这么来的。
+        let staleCache = UserDefaults.standard.string(forKey: "pandaLastGoodIP") ?? ""
+        UserDefaults.standard.removeObject(forKey: "pandaLastGoodIP")
+        UserDefaults.standard.removeObject(forKey: TailingDiscovery.savedAddressKey)
+        usedCachedAddress = false
+        cachedAddressAttempts = 0
+        condition.unlock()
+        staleServers.forEach { $0.close() }
+        log(CWL("本机 Wi-Fi 地址已变化：{1} → {2}，监听口按新地址重绑", [previous, current]))
+        if !staleCache.isEmpty {
+            log(CWL("已清除缓存的车机地址 {1}，换网后不再对旧地址试连", [staleCache]))
+        }
+        return true
+    }
+
     /// 绑定 10922/10711/10710 与旁听口；已经绑过就什么都不做。返回是否是本次新绑的。
     @discardableResult
     private func ensureListeners() throws -> Bool {
@@ -126,6 +165,9 @@ final class TailingConnection: @unchecked Sendable {
     func start() throws -> InstrumentFrameSize {
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
+        // 每轮先核对本机地址：地址变了旧监听口就没用了，必须按新地址重绑，
+        // 否则会拿着已经不存在的地址反复 bind 出 49（日志里 1750 次风暴就是这个）。
+        refreshLocalAddress()
         var discoveredSocket: TailingSocket?
         if targetIP.isEmpty {
             log("车机正在自动查找车机 IP，本机 Wi-Fi 地址 \(localIP)")
@@ -138,7 +180,15 @@ final class TailingConnection: @unchecked Sendable {
         }
         try checkHealth()
         // 先全部监听，再请求车机反向连接；不使用所有网卡的通配地址。
-        if try ensureListeners() {
+        var boundNow = false
+        do {
+            boundNow = try ensureListeners()
+        } catch {
+            // 绑定失败（多为 49 地址不可用）不当作致命：刷新地址后再绑一次，还不行才抛。
+            guard refreshLocalAddress() else { throw error }
+            boundNow = try ensureListeners()
+        }
+        if boundNow {
             log("车机 TCP 已监听 \(localIP):\(ports.control)/\(ports.auxiliary)/\(ports.video)，正在协商")
         }
         let announcement: TailingSocket?
@@ -379,7 +429,16 @@ final class TailingConnection: @unchecked Sendable {
                     }
                 }
             }
-        } catch { fail(error) }
+        } catch {
+            // 监听口是我们自己关掉的（地址重绑、停止投屏）时，accept 会抛「车机会话已关闭」。
+            // 那不是会话失败：拿它去 fail 会把刚重绑好、正要重新握手的一轮当场判死，
+            // 症状是地址一变就永远连不上，日志里只剩一句「车机会话已关闭」看不出真因。
+            if let te = error as? TailingError, case .closed = te {
+                log(CWL("监听 TCP\(port) 已关闭（主动重绑或停止投屏）"))
+                return
+            }
+            fail(error)
+        }
     }
 
     private func control(_ socket: TailingSocket) throws {

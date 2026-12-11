@@ -1508,7 +1508,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
         videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false
-        receiver.onListening = nil; sameDevice.stop(); controlBrowser.stop(); receiver.stop()
+        // 停止顺序有讲究：先撤 Bonjour 公告、关监听、断掉所有媒体流，最后才摘 CoreAccessories 端点。
+        // 旧顺序是先摘端点再断流，iOS 看到的是「配件凭空消失」，它会往重连上跑，
+        // 结果就是车机停在最后一帧不黑、手机上 CarPlay 一直挂着。
+        receiver.onListening = nil
+        controlBrowser.stop(); receiver.stop()
+        log(CWL("已撤销公告并断开媒体流，准备结束本机配件会话"))
+        sameDevice.stop()
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
@@ -1584,7 +1590,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: Follow the head unit
 
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
-        guard running else { return }
+        guard running, !userStopped else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
             autoRestarts += 1
@@ -2031,9 +2037,11 @@ extension ReceiverViewController {
                 row.checked = { WiFiPresetStore.selected()?.ssid == preset.ssid }
                 row.onDelete = { [unowned self] in
                     guard !self.running else { return }
-                    do { try WiFiCredentials.forget(preset.ssid) }
-                    catch { self.alert(CWL("删除失败"), CWL("无法删除保存的密码，请重试。")); return }
+                    // 只删预设，不再顺手删 Keychain 里的密码。
+                    // 删一行列表就把密码清掉，用户下次加同名网络还得凭记忆重输，
+                    // 密码本身按 SSID 存在 Keychain，和这份列表没有绑定关系。
                     WiFiPresetStore.remove(preset.ssid)
+                    self.log(CWL("已删除 Wi-Fi 预设“{1}”，钥匙串里的密码保留", [preset.ssid]))
                     if self.ssidField.text == preset.ssid {
                         if let next = WiFiPresetStore.selected() { self.applyWiFiPreset(next) }
                         else {
@@ -2046,7 +2054,7 @@ extension ReceiverViewController {
                 if !editable { row.onDelete = nil }
                 return row
             }
-            var sections = [SettingsSection(footer: editable ? CWL("轻点选用，左滑后确认删除。") : editingLockedFooter, rows)]
+            var sections = [SettingsSection(footer: editable ? CWL("轻点选用，左滑后确认删除。删除预设不会清除已保存的 Wi-Fi 密码。") : editingLockedFooter, rows)]
             if editable {
                 sections.append(SettingsSection([.page(CWL("编辑当前预设"), icon: ("pencil", .systemBlue)) { [unowned self] in self.wifiPage() }]))
             }

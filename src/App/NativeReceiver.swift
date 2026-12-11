@@ -297,7 +297,9 @@ final class NativeReceiver {
             keyframeWantedSince = nil; return
         }
         let run = generation
-        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+        // 原先是固定 1 秒重试，日志里 p90 恢复时间正好卡在 1035 ms——就是"第一请求丢了、
+        // 等满一秒才发第二发"的样子。前几次缩到 0.4 秒，最坏恢复时间从 9.5 秒压到 3 秒出头。
+        queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
             self.sendLegacyKeyFrameRequest()
         }
@@ -324,9 +326,15 @@ final class NativeReceiver {
         #endif
         localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
         touchSlots.reset()
+        let controlCount = connections.count, sessionCount = sessions.count
+        // 媒体流先断：iOS 收到这些连接的 FIN，才会把这一轮当作「镜像已结束」，
+        // 而不是等配件整体消失后再去重连。端点由 DirectAccessoryTransport 迟半秒撤销。
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
         sessions.values.forEach { $0.media?.stop() }; sessions.removeAll()
+        if controlCount > 0 || sessionCount > 0 {
+            log(CWL("媒体流已断开：{1} 条控制连接、{2} 个会话", [String(describing: controlCount), String(describing: sessionCount)]))
+        }
     }
     private final class SessionState {
         let verifiedStreams = CarPlayMediaSession.VerifiedMediaStreams()

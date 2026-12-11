@@ -28,6 +28,8 @@ final class SameDeviceProbe {
         self.expectsLocalControl = expectsLocalControl
         let run = generation
         transport.onData = { [weak self] data in self?.receive(data) }
+        // 传输层停止时的两步日志（连接结束 / 端点撤销）转发到同一份诊断日志里。
+        transport.onLog = { [weak self] message in self?.onLog?(message) }
         do {
             // Use transport type 2 for a Wi-Fi accessory connection.
             try transport.start(withIdentifier: configuration.deviceID, transportType: 2)

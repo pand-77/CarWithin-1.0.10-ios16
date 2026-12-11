@@ -120,6 +120,7 @@ final class PandaOutput {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
                 while active {
+                    let connectedBefore = connectedAt
                     do {
                         try runOnce()
                         break
@@ -129,7 +130,11 @@ final class PandaOutput {
                         // connectedAt 初值 0 表示从没连上过，此时不能清零，否则退避永远停在“第 1 次”。
                         // 成功投屏超过 2 秒就算一轮正常会话：用户切主页的间隔实测都在 2 秒以上，
                         // 原来要 20 秒才清零，导致每轮都从"第 3 次"起算、固定等满 2 秒才开始监听。
-                        if connectedAt > 0, ProcessInfo.processInfo.systemUptime - connectedAt > 2 { attempt = 0 }
+                        // 只有「本轮真的连上了」才允许重置：之前只看 connectedAt 的绝对值，
+                        // 一轮根本没连上（地址失效、bind 49）也会被当成正常会话结束，
+                        // 于是 attempt 永远回到 1、退避永远 50 ms，日志里刷出 1750 次"第 1 次重连"。
+                        if connectedAt > connectedBefore,
+                           ProcessInfo.processInfo.systemUptime - connectedAt > 2 { attempt = 0 }
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
