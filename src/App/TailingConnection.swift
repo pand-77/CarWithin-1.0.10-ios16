@@ -72,6 +72,18 @@ final class TailingConnection: @unchecked Sendable {
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
+    /// 本轮车机已经报过「切走投屏页」（0x10600 的 launcher_*/multimedia_*/bootwarning_*）。
+    /// 这种断开不是故障：车机回桌面时会把三路 TCP 全关掉，停在多媒体页时又只关视频不关控制。
+    /// 记下来只用于把日志和判据说清楚，以及重连时不再重复报同一条。
+    private var carLeftPage = false
+    /// 上一次因切页主动收工的时刻。车机连着发三四条 0x10600（间隔 50~120 ms），
+    /// 每一条都重建握手会变成抖动风暴，所以 1 秒内只允许主动收工一次，其余交给看门狗。
+    private var lastPageAbort: TimeInterval = 0
+    /// 宽限期截止时刻：控制口短暂抖动时先别拆会话，看车机是否自己连回来。
+    private var graceDeadline: TimeInterval = 0
+    /// 收到任何入站消息（含车机新回连）就 +1。宽限结束时用它判断「车机到底回没回来」，
+    /// 比记每个端口的 socket 状态简单，也不会被旧 socket 的迟到事件骗到。
+    private var inboundCount = 0
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -80,6 +92,14 @@ final class TailingConnection: @unchecked Sendable {
         self.localIP = localIP; self.targetIP = targetIP; self.profile = profile; self.phone = phone
         self.ports = ports; self.identityProvider = identityProvider; self.onInput = onInput
         self.log = log
+    }
+
+    /// 重连循环用：本轮车机是否已经报过「切走投屏页」。
+    /// 用它把「车机自己走了」和「真断链」分开记——回桌面那一路断开前一定有 0x10600，
+    /// 记成链路故障会让人以为是软件把连接搞坏了。
+    var leftProjectionPage: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return carLeftPage
     }
 
     /// 重取本机 Wi-Fi 地址。换网、掉线重连、DHCP 续租之后旧地址可能已经不在网卡上，
@@ -339,6 +359,7 @@ final class TailingConnection: @unchecked Sendable {
         let pendingTimers = timers
         resources.removeAll(); timers.removeAll()
         heartbeatTimer = nil
+        graceDeadline = 0
         video = nil; reverseControl = nil
         condition.broadcast()
         condition.unlock()
@@ -353,10 +374,17 @@ final class TailingConnection: @unchecked Sendable {
         generation += 1
         failure = nil
         announcesStop = true
-        // 上一轮如果走的是缓存地址，就把它清掉，由调用方决定这一轮还直连还是回去自动查找。
-        if usedCachedAddress { targetIP = ""; usedCachedAddress = false }
+        // 上一轮如果走的是缓存地址，按断在哪一步决定要不要清：
+        // 已经握到车机身份（signedHUID 有值）说明地址是对的，断只因为车机回了桌面，
+        // 这时清掉只会让下一轮重走 10930 discovery——车机正忙着切页，必然吃 61（refused），
+        // 日志里 7 次「TCP10930失败（61）」连同多花的那一轮都是这么来的。
+        if usedCachedAddress {
+            if signedHUID == nil { targetIP = "" }
+            usedCachedAddress = false
+        }
         signedHUID = nil; video = nil; reverseControl = nil
         mediaStarted = false; mediaSize = nil; sentH264Prefix = false
+        carLeftPage = false
         heartbeatFastUntil = 0; heartbeatFastLogged = false
         condition.unlock()
         closeSessionOnly()
@@ -375,6 +403,11 @@ final class TailingConnection: @unchecked Sendable {
         cachedAddressAttempts += 1
         condition.unlock()
         log(CWL("车机重连优先直连缓存地址 {1}，跳过自动查找", [cached]))
+    }
+
+    /// 记一次入站（控制消息、媒体消息、车机新回连都算）。宽限期用它判断车机回没回来。
+    private func noteInbound() {
+        condition.lock(); inboundCount &+= 1; condition.unlock()
     }
 
     /// 输入诊断：按字节打印车机发来的输入帧，用来确认按键/触摸的真实格式。
@@ -406,6 +439,7 @@ final class TailingConnection: @unchecked Sendable {
         do {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
+                noteInbound()
                 condition.lock(); let gen = generation; condition.unlock()
                 log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
@@ -424,7 +458,9 @@ final class TailingConnection: @unchecked Sendable {
                             // 8 ms 断开是被拒，200 ms 断开是在等超时，两者含义完全不同。
                             log("\(channel) 断开：存活 \(Int(Date().timeIntervalSince(began) * 1000)) ms（\(error.localizedDescription)）")
                             // 拆会话时旧 socket 也会在这里抛错，按代次丢弃，别误杀新一轮。
-                            fail(TailingError.channel(channel, error), generation: gen)
+                            // 只有 10922/10711 走宽限：10710 真断了就没画面，没什么可等的。
+                            fail(TailingError.channel(channel, error), generation: gen,
+                                 graceIfVideoAlive: port != ports.video)
                         }
                     }
                 }
@@ -455,6 +491,7 @@ final class TailingConnection: @unchecked Sendable {
                 defer { readingHeader = false }
                 return try socket.readExactly(count, waitForFirstByte: readingHeader)
             }
+            noteInbound()
             // 帧级监听：保留字、帧头、命令字、长度全部可见，用来确认真实帧格式。
             log("RX +\(Int(Date().timeIntervalSince(sessionStart) * 1000))ms 0x\(String(format: "%08x", request.command)) n=\(request.payload.count) \(TailingConnection.hexPrefix(request.payload, limit: 16))")
             var payload = Data()
@@ -531,11 +568,19 @@ final class TailingConnection: @unchecked Sendable {
                 continue
             case 0x10600:
                 // 车机切页面的通知：16 字节头（含时间戳与自增序号）+ JSON 页面列表。
-                // 现在回空确认后约 77 ms 车机就发「停止投屏」。先把完整载荷留档，供后续判断怎么应答。
+                // 实测四种列表，含义不同：
+                //   ["launcher_home","launcher_app","bootwarning_home"] → 回桌面，
+                //       150~200 ms 后 10922/10711/10710 全被关掉，我们继续推帧就吃 EPIPE(32)；
+                //   ["multimedia_btmusic","multimedia_usb",…] → 停在多媒体页，
+                //       10922 还活着，但它不会去连 10710，直到用户切回投屏页；
+                //   ["ac_home","ac_seat"] / ["exit"] → 空调面板之类的小面板，
+                //       实测 08:11:44 那次之后会话照常跑到 357 秒，不能当成离开。
                 let hex = request.payload.map { String(format: "%02x", $0) }.joined(separator: " ")
                 log("车机页面切换 0x10600（\(request.payload.count) 字节）hex：\(hex)")
+                var pages = ""
                 if request.payload.count > 16,
                    let text = String(data: request.payload.dropFirst(16), encoding: .utf8) {
+                    pages = text
                     log("车机页面切换列表：\(text)")
                 }
                 // 同一会话只确认一次，避免车机重发时我们反复回包。
@@ -544,6 +589,29 @@ final class TailingConnection: @unchecked Sendable {
                     log("车机页面切换 0x10600 已回空确认 0x10601")
                 } else {
                     log("车机页面切换 0x10600 重发，本会话已确认过，不再回包")
+                }
+                let left = pages.contains("launcher_home") || pages.contains("multimedia_")
+                    || pages.contains("bootwarning_home")
+                if left {
+                    condition.lock()
+                    let already = carLeftPage
+                    carLeftPage = true
+                    // 视频通道还没连上就说明这一轮握到一半被车机打断了。
+                    let halfBuilt = video == nil
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let mayAbort = now - lastPageAbort > 1
+                    if halfBuilt && mayAbort { lastPageAbort = now }
+                    condition.unlock()
+                    if !already {
+                        let pageName = pages.isEmpty ? CWL("（未带列表）") : "（\(pages)）"
+                        log("车机已离开投屏页\(pageName)，按「等它回来」处理，不算链路故障")
+                    }
+                    if halfBuilt && mayAbort {
+                        // 半截会话里车机不会再给 10710：干等只能等到 6 秒看门狗，
+                        // 白丢一次完整握手（2.4 秒）。行车日志里 08:16:01 那 9.7 秒，
+                        // 就是 3.8 秒空等 + 一轮白握手攒出来的。这里立刻收工重建。
+                        fail(TailingError.carLeftPage)
+                    }
                 }
                 continue
             default:
@@ -604,11 +672,21 @@ final class TailingConnection: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         try checkLocked()
-        guard reverseControl == nil else { return }
-        try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
-        reverseControl = socket
-        log(CWL("车机已发送开始投屏通知"))
-        condition.broadcast()
+        guard let existing = reverseControl else {
+            try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
+            reverseControl = socket
+            log(CWL("车机已发送开始投屏通知"))
+            condition.broadcast()
+            return
+        }
+        // 宽限期间车机会重新连一条 10922，原来那只已经死了。
+        // 这里只把反控口换成新的，不重发 0x20590：会话还在推流，
+        // 重发「开始投屏」等于让车机把镜像状态重新初始化一次，画面会黑一下。
+        // 不换的话，停止投屏时那句 0x20590(control:0) 会写到死连接上，车机收不到收尾。
+        if existing !== socket {
+            reverseControl = socket
+            log(CWL("车机重连了会话控制口，反控口已切到新连接（不重发开始投屏）"))
+        }
     }
 
     private func sendMirrorControl(_ socket: TailingSocket, start: Bool, identifier: UInt32,
@@ -641,7 +719,7 @@ final class TailingConnection: @unchecked Sendable {
                 try socket.write(TailingProtocol.control(0x70000000, identifier: self.heartbeatIdentifier))
                 self.heartbeatIdentifier &+= 1
             } catch {
-                self.fail(TailingError.channel(CWL("发送会话保活"), error))
+                self.fail(TailingError.channel(CWL("发送会话保活"), error), graceIfVideoAlive: true)
                 return
             }
             let fast = !ready && ProcessInfo.processInfo.systemUptime < self.heartbeatFastUntil
@@ -669,6 +747,7 @@ final class TailingConnection: @unchecked Sendable {
                 defer { readingHeader = false }
                 return try socket.readExactly(count, waitForFirstByte: readingHeader)
             }
+            noteInbound()
             var payload = Data()
             let response: UInt16
             var pokeAfterReply = false
@@ -739,11 +818,49 @@ final class TailingConnection: @unchecked Sendable {
         if closed { throw TailingError.closed }
     }
 
-    private func fail(_ error: Error, generation gen: Int? = nil) {
+    private func fail(_ error: Error, generation gen: Int? = nil, graceIfVideoAlive: Bool = false) {
         condition.lock()
         if let gen, gen != generation {
             condition.unlock()
             return
+        }
+        if graceIfVideoAlive {
+            // 已经在宽限里了：后面同类的控制口错误（保活写失败之类）一律吞掉，
+            // 否则宽限刚开始就会被心跳的错误顶掉。
+            if graceDeadline != 0 {
+                condition.unlock()
+                return
+            }
+            // 视频通道还在、媒体已启动，断的只是控制口/媒体控制口时先给 0.9 秒。
+            // 行车日志 08:20:11.250 车机把 10711 和 10922 一起关了，105 ms 后就自己连回来，
+            // 10710 全程活着；那一次却把整个会话拆了、连拆三次，白丢 4 秒重新握手。
+            // 用户看到的「连上又退出」就是这一串。
+            // 车机真走掉（回桌面）时先发 0x10600，carLeftPage 已置位，不会走到这里等。
+            if failure == nil, !closed, !carLeftPage, video != nil, mediaStarted {
+                graceDeadline = ProcessInfo.processInfo.systemUptime + 0.9
+                // 旧的控制口已经死了，保活定时器还攥着那只 socket：不停掉的话每 2 秒
+                // 就往死连接写一次，每次都会把刚宽限下来的会话重新判死。
+                // 车机重新连上 10922 后会在 0x20000 那条路上重新起心跳，停掉是安全的。
+                let staleHeartbeat = heartbeatTimer
+                heartbeatTimer = nil
+                let startCount = inboundCount
+                condition.unlock()
+                staleHeartbeat?.cancel()
+                log(CWL("控制口断开但视频通道仍在，先等 0.9 秒看车机是否自行回连"))
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                    guard let self else { return }
+                    self.condition.lock()
+                    let recovered = self.inboundCount > startCount && !self.closed && self.failure == nil
+                    self.graceDeadline = 0
+                    self.condition.unlock()
+                    if recovered {
+                        self.log(CWL("车机 0.9 秒内已自行回连，会话保持，不重新握手"))
+                    } else {
+                        self.fail(error, generation: gen)
+                    }
+                }
+                return
+            }
         }
         announcesStop = false
         let shouldFail = !closed && failure == nil

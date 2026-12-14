@@ -144,7 +144,17 @@ final class PandaOutput {
                         if connectedAt > 0 {
                             alive = String(format: CWL("，上次连接维持 %.1f 秒"), ProcessInfo.processInfo.systemUptime - connectedAt)
                         } else { alive = "" }
-                        onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
+                        var carLeft = connection.leftProjectionPage
+                        if case .carLeftPage? = error as? TailingError { carLeft = true }
+                        if carLeft {
+                            // 车机用 0x10600 明确说了「我切走了」，这一轮是按它自己的节奏结束的。
+                            // 不累加重连次数、退避压回 50 ms：它一切回投屏页就能立刻握手，
+                            // 不再走「等 6 秒看门狗 → 判死 → 白丢一轮 2.4 秒握手」那条路。
+                            attempt = 1
+                            onLog(CWL("车机切走投屏页，立刻重建握手{1}", [alive]))
+                        } else {
+                            onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
+                        }
                         if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()

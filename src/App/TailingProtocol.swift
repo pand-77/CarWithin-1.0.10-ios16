@@ -125,12 +125,16 @@ enum TailingError: LocalizedError {
     case closed
     case system(String, Int32)
     case channel(String, Error)
+    /// 车机主动切走投屏页（0x10600 报 launcher_*/multimedia_*）。不是故障，是它不要画面了：
+    /// 半截会话被它打断时立刻收工重建，不能等 6 秒看门狗。
+    case carLeftPage
 
     var errorDescription: String? {
         switch self {
         case .protocolFailure(let text): return CWL("车机协议错误：{1}", [text])
         case .timeout(let text): return CWL("车机连接超时：{1}", [text])
         case .closed: return CWL("车机会话已关闭")
+        case .carLeftPage: return CWL("车机切走投屏页")
         case .channel(let name, let error): return "\(name)：\(error.localizedDescription)"
         case .system(let text, let code): return CWL("车机{1}失败（{2}）", [String(describing: text), String(describing: code)])
         }
