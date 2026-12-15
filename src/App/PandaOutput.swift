@@ -119,6 +119,9 @@ final class PandaOutput {
                  phoneInfo.systemVersion, String(format: "%.1f Mbit/s", Double(bitrate) / 1_000_000)]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
+                // 10930 被拒（61）连续出现几次之后就不能再当「车机正忙」了：
+                // 那说明它这个口是真的不接，得按正常失败退避，不能一直 50 ms 敲下去。
+                var announcementBusyRounds = 0
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -157,14 +160,20 @@ final class PandaOutput {
                             // 不累加重连次数、退避压回 50 ms：它一切回投屏页就能立刻握手，
                             // 不再走「等 6 秒看门狗 → 判死 → 白丢一轮 2.4 秒握手」那条路。
                             attempt = 1
+                            announcementBusyRounds = 0
                             onLog(CWL("车机切走投屏页，立刻重建握手{1}", [alive]))
-                        } else if announcementBusy {
+                            // 这句只在车机真的报了「离开投屏页」时才说，
+                            // 否则界面会跟着 61 重试一遍遍闪同一句话。
+                            report(CWL("车机已离开投屏页面，正在保活等待其返回…"))
+                        } else if announcementBusy, announcementBusyRounds < 3 {
+                            announcementBusyRounds += 1
                             attempt = 1
                             onLog(CWL("车机暂时拒了公告口 10930（61），正在重试{1}", [alive]))
                         } else {
+                            // 61 连出 3 次以上就不是「正忙」了，按正常失败退避，别一直 50 ms 敲。
+                            if announcementBusy { announcementBusyRounds += 1 }
                             onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
                         }
-                        if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()
                         // 只拆会话 socket，10922/10711/10710 的监听一直绑着再握手。
@@ -172,6 +181,8 @@ final class PandaOutput {
                         // ECONNREFUSED、自己退避 2 秒再来，回连因此固定卡在 2~3 秒。
                         connection.prepareForRetry()
                         connection.useCachedAddressIfAllowed()
+                        // 退避只跟 attempt 走，不加「车机离开就放慢」：放慢会让用户点回投屏页时
+                        // 最多白等一个放慢周期，而车机要靠我们反复打招呼才会回拨 10922。
                         let backoff = min(0.05 * Double(attempt), 0.3)
                         onLog(String(format: CWL("退避 %.0f ms 后重新握手"), backoff * 1000))
                         Thread.sleep(forTimeInterval: backoff)

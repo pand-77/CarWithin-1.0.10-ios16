@@ -81,6 +81,11 @@ final class TailingConnection: @unchecked Sendable {
     private var lastPageAbort: TimeInterval = 0
     /// 宽限期截止时刻：控制口短暂抖动时先别拆会话，看车机是否自己连回来。
     private var graceDeadline: TimeInterval = 0
+    /// 等 10922 回连的门槛。全量日志 459 轮统计：中位 0.22 秒、P95 1.15 秒，
+    /// 但有 22 轮超过 1.2 秒（最慢 9.22 秒）——那种轮次是真的在连，只是慢。
+    /// 所以门槛做成阶梯：正常 1.2 秒；连续被打断就翻倍（最多 6 秒），
+    /// 一旦 10922 起来就回到 1.2 秒。既不干等死轮，也不会把慢轮一刀切死。
+    private var controlWaitLimit: TimeInterval = 1.2
     /// 收到任何入站消息（含车机新回连）就 +1。宽限结束时用它判断「车机到底回没回来」，
     /// 比记每个端口的 socket 状态简单，也不会被旧 socket 的迟到事件骗到。
     private var inboundCount = 0
@@ -250,13 +255,17 @@ final class TailingConnection: @unchecked Sendable {
             if !condition.wait(until: until), Date() >= deadline {
                 throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启车机投屏"))
             }
-            // 车机连 10922 都没回时，这一轮已经是死的：实测有一轮整整静默 6 秒，
+            // 车机连 10922 都没回时，这一轮基本是死的：实测有一轮整整静默 6 秒，
             // 期间一条消息都没有，重新打招呼后 10922 只用 0.15 秒就回来（08:23:50.9→56.99）；
             // 连着切页那 4 轮里 3 轮也是这样空转 1.8~2.3 秒。
-            // 正常轮次 10922 最慢 0.43 秒到（v92 日志 8 轮全在 0.43 秒内），1.2 秒有近 3 倍余量，
-            // 判早了也只是多敲一次门，不会把本来能成的一轮判死。
-            if reverseControl == nil, Date().timeIntervalSince(halfStarted) > 1.2 {
-                throw TailingError.timeout(CWL("车机未在 1.2 秒内回连会话控制口 10922，主动重试"))
+            // 门槛不是固定值：全量 459 轮统计里 10922 中位 0.22 秒、P95 1.15 秒，
+            // 但确有 22 轮超过 1.2 秒（最慢 9.22 秒）——雷打不动卡 1.2 秒会把它们全判死。
+            // controlWaitLimit 从 1.2 秒起，每被打断一次翻倍（上限 6 秒），10922 一起来就复位。
+            if reverseControl == nil, Date().timeIntervalSince(halfStarted) > controlWaitLimit {
+                let limit = Int(controlWaitLimit * 1000)
+                controlWaitLimit = min(controlWaitLimit * 2, 6)
+                throw TailingError.timeout(CWL("车机未在 {1} ms 内回连会话控制口 10922，主动重试",
+                                                [String(describing: limit)]))
             }
             if video == nil, Date().timeIntervalSince(halfStarted) > 6 {
                 throw TailingError.timeout(CWL("车机未在 6 秒内回连视频通道 10710，主动重连"))
@@ -449,23 +458,8 @@ final class TailingConnection: @unchecked Sendable {
         do {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
-                condition.lock(); let gen = generation; condition.unlock()
-                if port == ports.auxiliary {
-                    condition.lock(); let sessionReady = reverseControl != nil; condition.unlock()
-                    if !sessionReady {
-                        // 正常顺序永远是 10922 → 0x20000 → 约 2.2 秒后 10711。
-                        // 10922 还没建起来车机就来敲 10711，是它上一轮没送出去的作废意向：
-                        // 实测连上 0 毫秒就自己掐（v92 日志 45.817 / 48.274 / 50.836 三连）。
-                        // 当成正常断链会白推退避，还把日志读成「又断了一次」，直接丢掉。
-                        socket.close()
-                        log(CWL("车机在会话未建立时试探 TCP{1}，已丢弃（上一轮的作废意向）",
-                                [String(describing: port)]))
-                        continue
-                    }
-                }
-                // 只有真正要用的连接才算「车机回来了」。被丢掉的那条件用作废意向不能计数：
-                // 宽限期靠 inboundCount 判断车机回没回来，多算一条就会报成「会话保持」。
                 noteInbound()
+                condition.lock(); let gen = generation; condition.unlock()
                 log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
                     condition.lock()
@@ -700,6 +694,7 @@ final class TailingConnection: @unchecked Sendable {
         guard let existing = reverseControl else {
             try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
             reverseControl = socket
+            controlWaitLimit = 1.2
             log(CWL("车机已发送开始投屏通知"))
             condition.broadcast()
             return
