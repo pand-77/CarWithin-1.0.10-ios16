@@ -243,10 +243,20 @@ final class TailingConnection: @unchecked Sendable {
         // 正常轮次 10710 必在 3.1 秒内到（16/16 轮实测），这里 6 秒没到就主动放弃、交给重连循环。
         let halfStarted = Date()
         while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || reverseControl == nil) {
-            let wake = Date().addingTimeInterval(0.5)
+            // 没建控制口时 0.3 秒一醒：这颗循环靠间隔醒来做超时判断，
+            // 0.5 秒一醒会让「1.2 秒」实际拖到 1.5 秒才生效。
+            let wake = Date().addingTimeInterval(reverseControl == nil ? 0.3 : 0.5)
             let until = wake < deadline ? wake : deadline
             if !condition.wait(until: until), Date() >= deadline {
                 throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启车机投屏"))
+            }
+            // 车机连 10922 都没回时，这一轮已经是死的：实测有一轮整整静默 6 秒，
+            // 期间一条消息都没有，重新打招呼后 10922 只用 0.15 秒就回来（08:23:50.9→56.99）；
+            // 连着切页那 4 轮里 3 轮也是这样空转 1.8~2.3 秒。
+            // 正常轮次 10922 最慢 0.43 秒到（v92 日志 8 轮全在 0.43 秒内），1.2 秒有近 3 倍余量，
+            // 判早了也只是多敲一次门，不会把本来能成的一轮判死。
+            if reverseControl == nil, Date().timeIntervalSince(halfStarted) > 1.2 {
+                throw TailingError.timeout(CWL("车机未在 1.2 秒内回连会话控制口 10922，主动重试"))
             }
             if video == nil, Date().timeIntervalSince(halfStarted) > 6 {
                 throw TailingError.timeout(CWL("车机未在 6 秒内回连视频通道 10710，主动重连"))
@@ -439,8 +449,23 @@ final class TailingConnection: @unchecked Sendable {
         do {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
-                noteInbound()
                 condition.lock(); let gen = generation; condition.unlock()
+                if port == ports.auxiliary {
+                    condition.lock(); let sessionReady = reverseControl != nil; condition.unlock()
+                    if !sessionReady {
+                        // 正常顺序永远是 10922 → 0x20000 → 约 2.2 秒后 10711。
+                        // 10922 还没建起来车机就来敲 10711，是它上一轮没送出去的作废意向：
+                        // 实测连上 0 毫秒就自己掐（v92 日志 45.817 / 48.274 / 50.836 三连）。
+                        // 当成正常断链会白推退避，还把日志读成「又断了一次」，直接丢掉。
+                        socket.close()
+                        log(CWL("车机在会话未建立时试探 TCP{1}，已丢弃（上一轮的作废意向）",
+                                [String(describing: port)]))
+                        continue
+                    }
+                }
+                // 只有真正要用的连接才算「车机回来了」。被丢掉的那条件用作废意向不能计数：
+                // 宽限期靠 inboundCount 判断车机回没回来，多算一条就会报成「会话保持」。
+                noteInbound()
                 log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
                     condition.lock()
@@ -844,13 +869,17 @@ final class TailingConnection: @unchecked Sendable {
                 let staleHeartbeat = heartbeatTimer
                 heartbeatTimer = nil
                 let startCount = inboundCount
+                // 代次一起记：宽限这 0.9 秒里如果会话已经被重建（视频口也断了），
+                // 就不能再报「会话保持」——否则日志会说一句跟现场相反的话。
+                let beginGeneration = generation
                 condition.unlock()
                 staleHeartbeat?.cancel()
                 log(CWL("控制口断开但视频通道仍在，先等 0.9 秒看车机是否自行回连"))
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.9) { [weak self] in
                     guard let self else { return }
                     self.condition.lock()
-                    let recovered = self.inboundCount > startCount && !self.closed && self.failure == nil
+                    let recovered = self.inboundCount > startCount && !self.closed
+                        && self.failure == nil && self.generation == beginGeneration
                     self.graceDeadline = 0
                     self.condition.unlock()
                     if recovered {

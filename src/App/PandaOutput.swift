@@ -146,12 +146,21 @@ final class PandaOutput {
                         } else { alive = "" }
                         var carLeft = connection.leftProjectionPage
                         if case .carLeftPage? = error as? TailingError { carLeft = true }
+                        // 公告口 10930 被车机拒（61）不是断链：车机正忙着切页，
+                        // 下一轮打招呼它就接了（08:23:38.58 被拒，0.36 秒后 10922 就回来了）。
+                        // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
+                        var announcementBusy = false
+                        if case .system(let what, let code)? = error as? TailingError,
+                           code == 61, what.contains("10930") { announcementBusy = true }
                         if carLeft {
                             // 车机用 0x10600 明确说了「我切走了」，这一轮是按它自己的节奏结束的。
                             // 不累加重连次数、退避压回 50 ms：它一切回投屏页就能立刻握手，
                             // 不再走「等 6 秒看门狗 → 判死 → 白丢一轮 2.4 秒握手」那条路。
                             attempt = 1
                             onLog(CWL("车机切走投屏页，立刻重建握手{1}", [alive]))
+                        } else if announcementBusy {
+                            attempt = 1
+                            onLog(CWL("车机暂时拒了公告口 10930（61），正在重试{1}", [alive]))
                         } else {
                             onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
                         }
