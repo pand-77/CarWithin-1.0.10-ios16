@@ -450,7 +450,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.removeFromSuperview()
         capLabel.text = CWL("等待启动 · 自动查找车机 IP")
         capLabel.font = .systemFont(ofSize: 12.5); capLabel.textColor = .secondaryLabel; capLabel.textAlignment = .center
-        let launch = UIStackView(arrangedSubviews: [startButton, capLabel])
+        // 首屏常驻版本号：以前只在「关于」卡里能看，装完包没法一眼确认跑的是哪一版。
+        // 取自 Info.plist 的 CFBundleShortVersionString + CFBundleVersion（CI 按提交数自增）。
+        let homeVersion = UILabel()
+        let versionInfo = Bundle.main.infoDictionary ?? [:]
+        let shortVersion = versionInfo["CFBundleShortVersionString"] as? String ?? "-"
+        let buildVersion = versionInfo["CFBundleVersion"] as? String ?? "-"
+        homeVersion.text = "v\(shortVersion)（\(buildVersion)）"
+        homeVersion.font = .systemFont(ofSize: 11.5)
+        homeVersion.textColor = .tertiaryLabel
+        homeVersion.textAlignment = .center
+        homeVersion.adjustsFontForContentSizeCategory = true
+        homeVersion.isAccessibilityElement = true
+        homeVersion.accessibilityLabel = CWL("当前版本")
+        homeVersion.accessibilityValue = homeVersion.text
+        let launch = UIStackView(arrangedSubviews: [startButton, capLabel, homeVersion])
         launchStack = launch
         launch.axis = .vertical; launch.spacing = 10
         stack.insertArrangedSubview(launch, at: 1)
