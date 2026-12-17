@@ -212,6 +212,9 @@ final class PandaOutput {
                         let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                         if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return }
                         try connection.waitForH264Request()
+                        // 车机让屏（倒车/切屏）回来后的第一帧必须重编成关键帧，
+                        // 否则它拿到的是一串参考了已丢弃帧的 P 帧，画面会花甚至不出。
+                        if connection.takeScreenResumed() { first = true }
                         nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
                         guard active else { shouldStop = true; return }
                         let result = queue.sync { () -> H264EncodedFrame? in

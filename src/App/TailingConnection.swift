@@ -89,6 +89,25 @@ final class TailingConnection: @unchecked Sendable {
     /// 收到任何入站消息（含车机新回连）就 +1。宽限结束时用它判断「车机到底回没回来」，
     /// 比记每个端口的 socket 状态简单，也不会被旧 socket 的迟到事件骗到。
     private var inboundCount = 0
+    /// 车机把屏幕让出去了：0x10460 的 {"reversing": 4112}（倒车影像 / 转向影像 / 屏保），
+    /// 让回来时发 {"reversing": 4113}。让屏期间车机不拉帧，这是它的正常行为，不是链路故障。
+    /// 原来这里没有任何识别，5 秒读超时一到就把整条会话拆掉重握手，车机正显示着自己的画面，
+    /// 被这一下打断只能退到首页——行车日志里 08:22:18 那次「黑一下再重连」就是这么来的。
+    private var screenYielded = false
+    /// 本次让屏的起点，用来给「它一直不发 4113」兜底，防止干等一辈子。
+    private var screenYieldStarted: TimeInterval = 0
+    /// 让屏结束后置位：下一帧必须重编成关键帧，否则车机拿到的是一串参考了已丢弃帧的 P 帧。
+    private var screenResumed = false
+    /// 「让屏诊断」用：最近若干条控制通道事件的一句话摘要（只在内存里滚，不落日志）。
+    /// 车机发 4112 只说「我把屏幕让出去了」，不说让给谁；靠这条环形记录把前几秒的
+    /// 页面切换、昼夜切换、旁听口回连串起来，才能回答「为什么让、让给谁」。
+    private var recentEvents: [(at: TimeInterval, text: String)] = []
+    /// 最近一次成功收到车机「逐帧请求」的时刻。让屏时它一定停拉，用它证明「是停止拉帧，不是断链」。
+    private var lastFrameRequestAt: TimeInterval = 0
+    /// 让屏最多等多久。实测 4112→4113 间隔 1.9~12 秒；倒车、屏保可能拖得更久，
+    /// 所以给到 180 秒——期间 10922 的心跳还在，链路是活的，没必要拆。
+    /// 超过这个数就当车机漏发 4113，按正常失败处理，免得永久挂在一个空等里。
+    private let screenYieldLimit: TimeInterval = 180
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -306,18 +325,48 @@ final class TailingConnection: @unchecked Sendable {
     private func readFrameRequest() throws -> (TailingSocket, TimeInterval) {
         let socket = try videoSocket()
         let pullStarted = ProcessInfo.processInfo.systemUptime
-        let request: TailingProtocol.Auxiliary
-        do {
-            request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 5) }
-        } catch {
-            throw terminalError(or: TailingError.channel(CWL("等待视频拉帧请求"), error))
-        }
+        let request = try readAuxiliaryWaitingOutScreenYield(socket)
+        condition.lock(); lastFrameRequestAt = ProcessInfo.processInfo.systemUptime; condition.unlock()
         let pullWait = ProcessInfo.processInfo.systemUptime - pullStarted
         guard request.command == 0x72, request.payload.isEmpty else {
             throw TailingError.protocolFailure(String(format: CWL("视频通道收到 0x%04x（%d 字节），预期空载荷 0x72"),
                                                      Int(request.command), request.payload.count))
         }
         return (socket, pullWait)
+    }
+
+    /// 车机让出屏幕（倒车 / 转向影像 / 屏保）时本来就不拉帧，这里必须等它让回来。
+    /// 原来直接等 5 秒就抛错，整条会话被拆掉重握手；车机正显示着自己的画面，
+    /// 被这一下打断只能退到首页——08:22:18 黑屏、08:22:25 和 08:22:29 两次回首页都是这条链。
+    /// 上限 screenYieldLimit 秒，防车机漏发 4113 之后我们干等。
+    private func readAuxiliaryWaitingOutScreenYield(_ socket: TailingSocket) throws -> TailingProtocol.Auxiliary {
+        while true {
+            do {
+                return try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 5) }
+            } catch {
+                condition.lock()
+                let yielding = screenYielded
+                let waited = ProcessInfo.processInfo.systemUptime - screenYieldStarted
+                condition.unlock()
+                // 只有「读超时」才可能是车机在让屏。连接被重置（54）、端口被关（EOF）必须照旧判死：
+                // 否则死连接会被当成让屏一直等下去，还会拿空 socket 反复空转。
+                var timedOut = false
+                if case .timeout? = error as? TailingError { timedOut = true }
+                guard timedOut, yielding, waited < screenYieldLimit else {
+                    throw terminalError(or: TailingError.channel(CWL("等待视频拉帧请求"), error))
+                }
+                try checkHealth()
+            }
+        }
+    }
+
+    /// 让屏结束后由送帧循环取走：取到 true 的那一帧要强制编成关键帧，
+    /// 否则车机拿到的是一串参考了已丢弃帧的 P 帧，画面会花或直接不出。
+    func takeScreenResumed() -> Bool {
+        condition.lock(); defer { condition.unlock() }
+        let resumed = screenResumed
+        screenResumed = false
+        return resumed
     }
 
     func checkHealth() throws {
@@ -371,6 +420,54 @@ final class TailingConnection: @unchecked Sendable {
         return socket
     }
 
+    /// 记一条「刚刚发生过什么」，供让屏时还原上下文。不落日志、不参与判据。
+    private func noteEvent(_ text: String) {
+        condition.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        recentEvents.append((now, text))
+        if recentEvents.count > 24 { recentEvents.removeFirst(recentEvents.count - 24) }
+        condition.unlock()
+    }
+
+    /// 取最近 N 秒内的事件摘要，用于「让屏是跟什么挨着的」。
+    private func recentEventSummary(within seconds: TimeInterval) -> String {
+        condition.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let picked = recentEvents.filter { now - $0.at <= seconds }.map { $0.text }
+        condition.unlock()
+        return picked.isEmpty ? "无" : picked.joined(separator: " → ")
+    }
+
+    /// 把一包 payload 压成一行可读摘要，给 noteEvent 用。
+    private func briefEvent(_ command: UInt32, _ payload: Data) -> String {
+        var body = payload
+        // 0x10600 前 16 字节是头，真正的页面列表在后面，不去掉就只能记成「二进制」。
+        if command == 0x10600, body.count > 16 { body = body.dropFirst(16) }
+        guard !body.isEmpty else { return String(format: "0x%08x 空", command) }
+        guard let text = String(data: body, encoding: .utf8) else {
+            return String(format: "0x%08x ", command) + "\(body.count) 字节二进制"
+        }
+        let flat = text.replacingOccurrences(of: "\n", with: " ")
+            .split(separator: " ").joined(separator: " ")
+        return String(format: "0x%08x ", command) + String(flat.prefix(48))
+    }
+
+    /// 让屏归因：车机只说「让出去了」，不说让给谁；按前几秒的旁证给一个最可能的解释。
+    private func screenYieldGuess(_ recent: String) -> String {
+        var hints: [String] = []
+        // 实测 4 次让屏里有多次紧贴着 0x10200（昼夜/界面状态重报），
+        // 但 0x10200 单独出现并不等于让屏（17:30 那段连发三次也没让），所以只作旁证。
+        if recent.contains("0x00010200") { hints.append("界面状态重报(0x10200，昼夜/重绘)") }
+        if recent.contains("launcher_home") { hints.append("车机回桌面(launcher_home)") }
+        if recent.contains("multimedia_") { hints.append("多媒体/蓝牙页(multimedia_*)") }
+        if recent.contains("ac_home") || recent.contains("ac_seat") { hints.append("空调面板(ac_home/ac_seat)") }
+        if recent.contains("[旁听]") { hints.append("旁听口有回连(可能接管显示)") }
+        if hints.isEmpty {
+            return "前 3 秒无任何前兆，属于车机自己决定让屏（倒车影像/转向影像/屏保/系统弹窗）"
+        }
+        return hints.joined(separator: "、") + "，与让屏挨在一起，很可能是同一动作引起的"
+    }
+
     /// 只结束本轮会话的 socket 与定时器，入站监听口保持绑定。
     private func closeSessionOnly() {
         condition.lock()
@@ -379,6 +476,9 @@ final class TailingConnection: @unchecked Sendable {
         resources.removeAll(); timers.removeAll()
         heartbeatTimer = nil
         graceDeadline = 0
+        // 让屏状态必须跟着会话一起清：上一轮遗留的 screenYielded=true 会让新一轮的
+        // 正常读超时被当成「车机还在让屏」，白等最多 screenYieldLimit 秒才判死。
+        screenYielded = false; screenResumed = false; screenYieldStarted = 0; lastFrameRequestAt = 0
         video = nil; reverseControl = nil
         condition.broadcast()
         condition.unlock()
@@ -442,6 +542,7 @@ final class TailingConnection: @unchecked Sendable {
             do { socket = try server.accept(remoteIP: targetIP) }
             catch { log("旁听 TCP\(port) 结束：\(error.localizedDescription)"); return }
             log("旁听 TCP\(port) 收到回连")
+            noteEvent("[旁听] TCP\(port) 收到回连")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 defer { socket.close() }
                 do {
@@ -513,6 +614,10 @@ final class TailingConnection: @unchecked Sendable {
             noteInbound()
             // 帧级监听：保留字、帧头、命令字、长度全部可见，用来确认真实帧格式。
             log("RX +\(Int(Date().timeIntervalSince(sessionStart) * 1000))ms 0x\(String(format: "%08x", request.command)) n=\(request.payload.count) \(TailingConnection.hexPrefix(request.payload, limit: 16))")
+            // 让屏诊断：每条非保活命令压成一行存进环形缓冲，4112 到来时一次性摊开。
+            if request.command != 0x70000001 && request.command != 0x70000000 {
+                noteEvent(briefEvent(request.command, request.payload))
+            }
             var payload = Data()
             switch request.command {
             case 0x10000, 0x20000, 0x10740, 0x10040, 0x70000000:
@@ -631,6 +736,66 @@ final class TailingConnection: @unchecked Sendable {
                         // 就是 3.8 秒空等 + 一轮白握手攒出来的。这里立刻收工重建。
                         fail(TailingError.carLeftPage)
                     }
+                }
+                continue
+            case 0x10460:
+                // 车机状态通知，payload 是纯 JSON，没有 16 字节头：
+                //   {"reversing": 4112} → 把屏幕让出去（倒车影像 / 转向影像 / 主题重绘 / 屏保 / 系统弹窗）
+                //   {"reversing": 4113} → 让回来了
+                // 同一条消息还用它报 {"bluetooth": 4130/4131}，与画面无关。
+                // 只认数字、不认 key：车机若换个 key 发同一个 4112，按 key 匹配就会漏掉——
+                // 漏掉的代价是又一次黑屏重连，误判的代价只是多等一会，两者不对称。
+                let status = String(data: request.payload, encoding: .utf8) ?? ""
+                let screenOff = status.contains("4112")
+                let screenBack = status.contains("4113")
+                var yieldedNow = false
+                var resumedNow = false
+                var linkState = ""
+                var sincePull: TimeInterval = -1
+                var yieldSeconds: TimeInterval = 0
+                if screenOff || screenBack {
+                    condition.lock()
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if reverseControl != nil { linkState += "10922 在，" } else { linkState += "10922 未连，" }
+                    if mediaStarted { linkState += "10711 已协商，" } else { linkState += "10711 未协商，" }
+                    if video != nil { linkState += "10710 在" } else { linkState += "10710 未连" }
+                    sincePull = lastFrameRequestAt > 0 ? now - lastFrameRequestAt : -1
+                    if screenOff, !screenYielded {
+                        screenYielded = true
+                        screenYieldStarted = now
+                        yieldedNow = true
+                    } else if screenBack, screenYielded {
+                        yieldSeconds = now - screenYieldStarted
+                        screenYielded = false
+                        screenResumed = true
+                        resumedNow = true
+                    }
+                    condition.unlock()
+                }
+                if ackedCommands.insert(request.command).inserted {
+                    try replyControl(socket, request, payload: Data())
+                    log("车机状态 0x10460 已回空确认 0x10461")
+                } else {
+                    log("车机状态 0x10460 再次到达，本会话已回包过，不再重复确认")
+                }
+                if yieldedNow {
+                    // 车机只说「让出去了」，从不说让给谁。这里把前 3 秒的控制通道事件摊开，
+                    // 加上链路与拉帧状态，再给一条最可能的归因——下次复现直接看这三行。
+                    let recent = recentEventSummary(within: 3)
+                    log(CWL("车机把屏幕让出去了（4112），暂停送帧，不判链路故障"))
+                    log("  让屏前 3 秒控制通道：\(recent)")
+                    log("  链路状态：\(linkState)；最后拉帧 \(sincePull < 0 ? "从未" : String(format: "%.2f 秒前", sincePull))")
+                    log("  归因推断：\(screenYieldGuess(recent))")
+                }
+                if resumedNow {
+                    log("车机把屏幕还回来了（4113）：让出 \(String(format: "%.2f", yieldSeconds)) 秒，恢复送帧，下一帧强制关键帧")
+                    log("  让屏结束时链路：\(linkState)")
+                }
+                // 非 4112/4113 的同类消息（实测有 {"bluetooth": 4130/4131}）原样记一行。
+                if !yieldedNow, !resumedNow, !screenOff, !screenBack, !status.isEmpty {
+                    let oneLine = status.replacingOccurrences(of: "\n", with: " ")
+                        .split(separator: " ").joined(separator: " ")
+                    log("车机状态 0x10460：\(oneLine)")
                 }
                 continue
             default:
