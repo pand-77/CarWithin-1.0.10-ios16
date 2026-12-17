@@ -135,6 +135,12 @@ final class PandaOutput {
                 // 这个状态本来就什么都连不上，探一下车机自己的 10922/10930 通不通，
                 // 是唯一能判断「它到底在等我们连」还是「它自己卡死了」的办法。
                 var lastProbeAt: TimeInterval = 0
+                // 切页之后的第一次敲门提前到 0.3 秒。13:02 那段 5 个来回全是同一个形状：
+                // 「等车机回来：2.0 秒后再敲一次」→ 敲完 0.19~0.2 秒车机就回连 10922。
+                // 也就是说那 2 秒里它早就准备好了，是我们自己在门口站着不敲。
+                // 但只在 3 秒内的第一次切页快敲：车机会连发三四条 0x10600，条条快敲就是风暴。
+                var fastKnock = false
+                var fastKnockAt: TimeInterval = 0
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -189,6 +195,12 @@ final class PandaOutput {
                             // 敲得越勤，它越会反复开 10711 又立刻关（11:53:44 那次 4 分钟 171 次）。
                             attempt = 1
                             waitingForCar = true
+                            // 车机刚切页：3 秒内的第一次给它快敲一次（见 fastKnock 的说明）。
+                            let nowPage = ProcessInfo.processInfo.systemUptime
+                            if nowPage - fastKnockAt > 3 {
+                                fastKnockAt = nowPage
+                                fastKnock = true
+                            }
                             onLog(CWL("车机切走投屏页，按「等它回来」处理，不抢连接{1}", [alive]))
                             // 这句只在车机真的报了「离开投屏页」时才说，
                             // 否则界面会跟着 61 重试一遍遍闪同一句话。
@@ -227,6 +239,7 @@ final class PandaOutput {
                             // 真的断了（RST / 读超时 / 绑定失败）：退出「等车机」模式，回到快速退避。
                             waitingForCar = false
                             waitBackoff = 0
+                            fastKnock = false
                             onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
                         }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
@@ -237,12 +250,20 @@ final class PandaOutput {
                         connection.prepareForRetry()
                         connection.useCachedAddressIfAllowed()
                         // 正常断链：50→300 ms 快速重试，避免正常的车机抖动被拖成秒级。
-                        // 车机明确不在投屏页：1 秒起翻倍、上限 2 秒。它在自己页面上只会回 61，
+                        // 车机明确不在投屏页：切页后第一次 0.3 秒就敲（它 0.2 秒内就回连），
+                        // 之后 1 秒起翻倍、上限 2 秒。它在自己页面上只会回 61，
                         // 敲得越密越糟——车门把手一样，它没准备好就一直在门口拍。
                         let backoff: TimeInterval
                         if waitingForCar {
-                            waitBackoff = min(max(waitBackoff * 2, 1.0), 2.0)
-                            backoff = waitBackoff
+                            if fastKnock {
+                                // 只快这一次，后面照旧 1→2 秒：车机真没准备好时不能连敲。
+                                fastKnock = false
+                                waitBackoff = 0
+                                backoff = 0.3
+                            } else {
+                                waitBackoff = min(max(waitBackoff * 2, 1.0), 2.0)
+                                backoff = waitBackoff
+                            }
                         } else {
                             waitBackoff = 0
                             backoff = min(0.05 * Double(attempt), 0.3)
