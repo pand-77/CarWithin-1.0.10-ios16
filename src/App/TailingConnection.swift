@@ -76,9 +76,6 @@ final class TailingConnection: @unchecked Sendable {
     /// 这种断开不是故障：车机回桌面时会把三路 TCP 全关掉，停在多媒体页时又只关视频不关控制。
     /// 记下来只用于把日志和判据说清楚，以及重连时不再重复报同一条。
     private var carLeftPage = false
-    /// 上一次因切页主动收工的时刻。车机连着发三四条 0x10600（间隔 50~120 ms），
-    /// 每一条都重建握手会变成抖动风暴，所以 1 秒内只允许主动收工一次，其余交给看门狗。
-    private var lastPageAbort: TimeInterval = 0
     /// 宽限期截止时刻：控制口短暂抖动时先别拆会话，看车机是否自己连回来。
     private var graceDeadline: TimeInterval = 0
     /// 等 10922 回连的门槛。全量日志 459 轮统计：中位 0.22 秒、P95 1.15 秒，
@@ -269,8 +266,24 @@ final class TailingConnection: @unchecked Sendable {
         // 半连接看门狗：车机只回连了媒体通道（10711）、视频通道（10710）迟迟不来时，
         // 干等 20 秒上限没有意义——实测车机自己会在 13~18 秒后把会话关掉，这段时间车机是黑的。
         // 正常轮次 10710 必在 3.1 秒内到（16/16 轮实测），这里 6 秒没到就主动放弃、交给重连循环。
-        let halfStarted = Date()
+        var halfStarted = Date()
+        // 车机停在自己页面（0x10600 报 launcher_*/multimedia_*）的起点。非 0 表示这段时间
+        // 不计握手超时——它在主页上本来就不会给 10922/10710，掐表等于逼我们反复拆会话，
+        // 而每拆一次就消耗它一次重连额度（12:23 那次 3 次就没了）。
+        var awaySince: TimeInterval = 0
         while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || reverseControl == nil) {
+            if carLeftPage {
+                let now = ProcessInfo.processInfo.systemUptime
+                if awaySince == 0 { awaySince = now }
+                if now - awaySince > 15 {
+                    throw TailingError.timeout(CWL("车机停在自己页面超过 15 秒，交回重连"))
+                }
+                // 把计时起点往后推：等着它回来的这段时间不算「车机没回连」。
+                halfStarted = Date()
+            } else if awaySince != 0 {
+                awaySince = 0
+                halfStarted = Date()
+            }
             // 没建控制口时 0.3 秒一醒：这颗循环靠间隔醒来做超时判断，
             // 0.5 秒一醒会让「1.2 秒」实际拖到 1.5 秒才生效。
             let wake = Date().addingTimeInterval(reverseControl == nil ? 0.3 : 0.5)
@@ -422,6 +435,31 @@ final class TailingConnection: @unchecked Sendable {
         if closed { socket.close(); throw TailingError.closed }
         resources.append(socket)
         return socket
+    }
+
+    /// 诊断用：车机只敲 10711、始终不开 10922 时，看它自己的 10922 与公告口 10930 到底开没开。
+    /// 开着说明它一直在等本机主动连（那就可以把主从掉过来）；关着说明它那边的会话已经卡死，
+    /// 手机侧怎么敲都敲不开，只能重启车机。只连一下就关，一个字节也不发。
+    func probeCarListeners() {
+        condition.lock()
+        let local = localIP
+        let remote = targetIP
+        condition.unlock()
+        guard !remote.isEmpty else { return }
+        for port in [ports.control, ports.announcement] {
+            DispatchQueue.global(qos: .utility).async { [self] in
+                guard let probe = try? TailingSocket.create() else { return }
+                defer { probe.close() }
+                do {
+                    try probe.connect(localIP: local, remoteIP: remote, port: port, timeout: 0.6)
+                    log(CWL("探测：车机 {1}:{2} 可连（它可能一直在等本机主动连）",
+                            [remote, String(describing: port)]))
+                } catch {
+                    log(CWL("探测：车机 {1}:{2} 连不上（{3}）",
+                            [remote, String(describing: port), error.localizedDescription]))
+                }
+            }
+        }
     }
 
     /// 10711 零字节探测的限频记录：3 秒汇总一行，不参与任何判据。
@@ -581,7 +619,13 @@ final class TailingConnection: @unchecked Sendable {
                 log(CWL("车机 TCP{1} 已回连", [String(describing: port)]))
                 if port == ports.video {
                     condition.lock()
-                    if video == nil && !closed { video = socket; condition.broadcast() }
+                    if video == nil && !closed {
+                        video = socket
+                        // 视频通道重新连上 = 车机回到投屏页了，撤掉「它不在」的标记，
+                        // 否则宽限期和握手超时会被一直压着。
+                        carLeftPage = false
+                        condition.broadcast()
+                    }
                     else { socket.close() }
                     condition.unlock()
                 } else {
@@ -748,22 +792,24 @@ final class TailingConnection: @unchecked Sendable {
                     condition.lock()
                     let already = carLeftPage
                     carLeftPage = true
-                    // 视频通道还没连上就说明这一轮握到一半被车机打断了。
                     let halfBuilt = video == nil
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let mayAbort = now - lastPageAbort > 1
-                    if halfBuilt && mayAbort { lastPageAbort = now }
                     condition.unlock()
                     if !already {
                         let pageName = pages.isEmpty ? CWL("（未带列表）") : "（\(pages)）"
                         log("车机已离开投屏页\(pageName)，按「等它回来」处理，不算链路故障")
                     }
-                    if halfBuilt && mayAbort {
-                        // 半截会话里车机不会再给 10710：干等只能等到 6 秒看门狗，
-                        // 白丢一次完整握手（2.4 秒）。行车日志里 08:16:01 那 9.7 秒，
-                        // 就是 3.8 秒空等 + 一轮白握手攒出来的。这里立刻收工重建。
-                        fail(TailingError.carLeftPage)
+                    // 以前半截会话收到这条就立刻 fail 重建。12:23 那段证明这笔账算错了：
+                    // 车机在主页时 4 秒里连了 3 次（存活 471 / 13 / 40 ms），三次都被我们
+                    // 拆掉，之后它整整两分钟不再拨 10922，只剩 10711 零字节探活——
+                    // 它的重连额度被我们自己打光了，用户再怎么点回投屏页也没东西可连。
+                    // 现在改成留着控制口等它回来，超时由握手循环里的 15 秒上限兜底。
+                    if halfBuilt {
+                        log("车机还没给视频通道，先留着控制口等它切回投屏页（最多 15 秒）")
                     }
+                } else if carLeftPage {
+                    // 车机报了不带 launcher/multimedia 的页面（例如投屏页自己），撤掉离开标记。
+                    condition.lock(); carLeftPage = false; condition.unlock()
+                    log("车机不再报离开投屏页，恢复按正常会话处理")
                 }
                 continue
             case 0x10460:

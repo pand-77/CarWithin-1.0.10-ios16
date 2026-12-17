@@ -126,6 +126,15 @@ final class PandaOutput {
                 // 每次它都回 61，而它每次被敲都会开一条 10711 又立刻关，于是永远握不成手。
                 var waitingForCar = false
                 var waitBackoff: TimeInterval = 0
+                // 车机只敲 10711、始终不给 10922 的连续轮数。这种状态 App 内部一切正常
+                // （CarPlay 收到了、帧也在解码），但车机屏永远黑——12:26 那段就是这样，
+                // 用户只看到「点了启动没反应」。攒够几轮就在界面上明说，别再让它无声重试。
+                var blindRounds = 0
+                var warnedBlind = false
+                // 端口探测的限频：只在「一轮从来没连上过」的盲区里探，15 秒最多一次。
+                // 这个状态本来就什么都连不上，探一下车机自己的 10922/10930 通不通，
+                // 是唯一能判断「它到底在等我们连」还是「它自己卡死了」的办法。
+                var lastProbeAt: TimeInterval = 0
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -148,6 +157,8 @@ final class PandaOutput {
                             attempt = 0
                             waitingForCar = false
                             waitBackoff = 0
+                            blindRounds = 0
+                            warnedBlind = false
                         }
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
@@ -189,6 +200,23 @@ final class PandaOutput {
                             waitingForCar = true
                             onLog(CWL("车机没在限时内回连（{1}），按「等它回来」处理{2}",
                                       [String(describing: error.localizedDescription), alive]))
+                            // 连着几轮连 10922 都拿不到：车机侧会话大概率已经卡死
+                            // （它只会敲 10711、一个字节不发）。这种情况重启 App 没用，
+                            // 只有车机重启或热点重连能清——直接告诉用户，别让他干等。
+                            // 判据是「这一轮没连上过」：以前用 connectedAt == 0，只有 App
+                            // 冷启动那一段算得进去，投屏正常之后被卡死（12:23 那段）反而不提示。
+                            if connectedAt == connectedBefore {
+                                blindRounds += 1
+                                let now = ProcessInfo.processInfo.systemUptime
+                                if now - lastProbeAt > 15 {
+                                    lastProbeAt = now
+                                    connection.probeCarListeners()
+                                }
+                                if blindRounds >= 4, !warnedBlind {
+                                    warnedBlind = true
+                                    report(CWL("车机一直只敲媒体口、没开控制口，请在车机上重启一次或断开热点重连"))
+                                }
+                            }
                         } else if announcementBusy {
                             // 公告口 61 = 车机不在投屏页/还没准备好，不是断链。
                             // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
