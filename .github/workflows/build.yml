@@ -80,6 +80,21 @@ jobs:
           ls -lh "$IPA"
           echo "IPA_NAME=$IPA" >> "$GITHUB_ENV"
 
+      # 产物同时推到独立的 ipa 分支（孤儿提交、每次强推，历史只有一笔，不会撑大仓库）。
+      # nightly.link 一抽风就取不到包，走这里可以用部署密钥直接 git fetch。
+      - name: Publish IPA to ipa branch
+        if: success()
+        shell: bash
+        run: |
+          set -e
+          mkdir -p /tmp/pub && cd /tmp/pub
+          cp "$GITHUB_WORKSPACE/$IPA_NAME" .
+          sha256sum "$IPA_NAME" > "$IPA_NAME.sha256"
+          git init -q -b ipa .
+          git add .
+          git -c user.name=ci -c user.email=ci@local commit -qm "ipa build $GITHUB_RUN_NUMBER"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" ipa 2>&1 | tail -3
+
       - uses: actions/upload-artifact@v4
         with:
           name: mini

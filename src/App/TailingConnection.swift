@@ -275,8 +275,16 @@ final class TailingConnection: @unchecked Sendable {
             if carLeftPage {
                 let now = ProcessInfo.processInfo.systemUptime
                 if awaySince == 0 { awaySince = now }
-                if now - awaySince > 15 {
-                    throw TailingError.timeout(CWL("车机停在自己页面超过 15 秒，交回重连"))
+                // 回到 1.5 的判据：车机一报切页就收工重建。1.5 的现场数据（1.6 的提交说明里
+                // 引的是 1.5 日志 08:13:51→08:24:01，610 秒、在线 580 秒 95.1%）是
+                // 「四次恢复 3.3 / 3.2 / 3.4 / 3.0 秒，最长一段稳了 494 秒」——它从来没锁过。
+                // 坏在后面：1.6 加了「10922 没起来就丢弃 10711」，车机被逐条 RST 后只敲 10711、
+                // 10922 再也不起来（1.7 自己的提交说明写着「这条是回归的根因」）。
+                // 1.10 又为了躲那个死态改成持仓 15 秒，于是 17:39:55 那段连作废两轮、黑了 31.6 秒。
+                // 0.25 秒只是吸收车机连发三四条 0x10600 的 50~120 毫秒抖动。
+                if now - awaySince > 0.25 {
+                    farewell()
+                    throw TailingError.timeout(CWL("车机停在自己页面超过 3 秒，交回重连"))
                 }
                 // 把计时起点往后推：等着它回来的这段时间不算「车机没回连」。
                 halfStarted = Date()
@@ -945,6 +953,22 @@ final class TailingConnection: @unchecked Sendable {
         if existing !== socket {
             reverseControl = socket
             log(CWL("车机重连了会话控制口，反控口已切到新连接（不重发开始投屏）"))
+        }
+    }
+
+    /// 车机停在自己页面、这一轮要作废时，先在还活着的控制口上把「停止投屏」说清楚，再交给
+    /// 重连循环关 socket。1.5~1.9 是静默剪线（fail 里 announcesStop=false，一声不响把 socket
+    /// 关掉），车机那边留着半条会话记录：12:23 那段 4 秒内被连拆三次之后，整整两分钟 10922
+    /// 一次都没再开过，只有 10711 每 200 毫秒空敲，重启 App、换版本、换网段都无效，
+    /// 只有车机重启能清。0x10600 的空确认在第一次收到时已经回过，这里只补停止投屏。
+    /// 调用点已经在 condition 锁内（握手循环持锁等待），这里不再加锁。
+    private func farewell() {
+        guard let reverse = reverseControl else { return }
+        do {
+            try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.15)
+            log(CWL("车机停在自己页面，已在活着的控制口上发出停止投屏，再交回重连"))
+        } catch {
+            log(CWL("收工前的停止投屏没发出去：{1}", [String(describing: error.localizedDescription)]))
         }
     }
 

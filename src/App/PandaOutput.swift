@@ -141,6 +141,9 @@ final class PandaOutput {
                 // 但只在 3 秒内的第一次切页快敲：车机会连发三四条 0x10600，条条快敲就是风暴。
                 var fastKnock = false
                 var fastKnockAt: TimeInterval = 0
+                // 上一次因「车机切页」作废本轮的时刻。间隔沿用 1.5 的「1 秒内只收工一次」——
+                // 1.5 那段 610 秒在线 95.1% 的日志就是按 1 秒节流跑出来的，不用更保守。
+                var lastCarLeftAbortAt: TimeInterval = 0
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -187,6 +190,8 @@ final class PandaOutput {
                         // 下一轮打招呼它就接了（08:23:38.58 被拒，0.36 秒后 10922 就回来了）。
                         // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
                         var announcementBusy = false
+                        // 这一轮敲门要额外等的时间（连续作废时的间隔补偿）。
+                        var carLeftSpacing: TimeInterval = 0
                         if case .system(let what, let code)? = error as? TailingError,
                            code == 61, what.contains("10930") { announcementBusy = true }
                         if carLeft {
@@ -197,6 +202,12 @@ final class PandaOutput {
                             waitingForCar = true
                             // 车机刚切页：3 秒内的第一次给它快敲一次（见 fastKnock 的说明）。
                             let nowPage = ProcessInfo.processInfo.systemUptime
+                            // 上一轮刚因切页作废过，就先把不足 1 秒的那段等完；隔得够远就照旧 0.3 秒快敲，
+                            // 正常切页回来（车机 0.2 秒就回连）的速度不受影响。
+                            if lastCarLeftAbortAt > 0 {
+                                carLeftSpacing = max(0, 1 - (nowPage - lastCarLeftAbortAt))
+                            }
+                            lastCarLeftAbortAt = nowPage
                             if nowPage - fastKnockAt > 3 {
                                 fastKnockAt = nowPage
                                 fastKnock = true
@@ -253,7 +264,7 @@ final class PandaOutput {
                         // 车机明确不在投屏页：切页后第一次 0.3 秒就敲（它 0.2 秒内就回连），
                         // 之后 1 秒起翻倍、上限 2 秒。它在自己页面上只会回 61，
                         // 敲得越密越糟——车门把手一样，它没准备好就一直在门口拍。
-                        let backoff: TimeInterval
+                        var backoff: TimeInterval
                         if waitingForCar {
                             if fastKnock {
                                 // 只快这一次，后面照旧 1→2 秒：车机真没准备好时不能连敲。
@@ -264,6 +275,7 @@ final class PandaOutput {
                                 waitBackoff = min(max(waitBackoff * 2, 1.0), 2.0)
                                 backoff = waitBackoff
                             }
+                            if carLeftSpacing > 0 { backoff = max(backoff, carLeftSpacing) }
                         } else {
                             waitBackoff = 0
                             backoff = min(0.05 * Double(attempt), 0.3)
