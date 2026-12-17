@@ -119,9 +119,13 @@ final class PandaOutput {
                  phoneInfo.systemVersion, String(format: "%.1f Mbit/s", Double(bitrate) / 1_000_000)]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var attempt = 0
-                // 10930 被拒（61）连续出现几次之后就不能再当「车机正忙」了：
-                // 那说明它这个口是真的不接，得按正常失败退避，不能一直 50 ms 敲下去。
-                var announcementBusyRounds = 0
+                // 车机明确不在投屏页（0x10600 报了别的页面，或公告口一直回 61）时进入「等车机」模式：
+                // 敲门间隔从 1 秒起翻倍、上限 2 秒，不做 50 ms 连敲。上限压在 2 秒是因为
+                // 车机不会主动回拨，只有被我们敲一次才会回连——敲太慢就等于让用户多点一次屏才回来。
+                // 行车日志 11:53:44 那次：车机报 multimedia_btmusic 之后我们在 4 分钟里敲了 171 次，
+                // 每次它都回 61，而它每次被敲都会开一条 10711 又立刻关，于是永远握不成手。
+                var waitingForCar = false
+                var waitBackoff: TimeInterval = 0
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -136,8 +140,15 @@ final class PandaOutput {
                         // 只有「本轮真的连上了」才允许重置：之前只看 connectedAt 的绝对值，
                         // 一轮根本没连上（地址失效、bind 49）也会被当成正常会话结束，
                         // 于是 attempt 永远回到 1、退避永远 50 ms，日志里刷出 1750 次"第 1 次重连"。
+                        // 连上并稳定超过 2 秒才算车机真的回来了：「等车机」模式结束、退避归零，
+                        // 下一轮从 50 ms 起步。只连上几百毫秒又走的不算——那正是车子在
+                        // 自己页面被别人敲出来的假连接，复位它会让 1 秒的等待永远长不大。
                         if connectedAt > connectedBefore,
-                           ProcessInfo.processInfo.systemUptime - connectedAt > 2 { attempt = 0 }
+                           ProcessInfo.processInfo.systemUptime - connectedAt > 2 {
+                            attempt = 0
+                            waitingForCar = false
+                            waitBackoff = 0
+                        }
                         // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
                         // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
                         attempt += 1
@@ -149,6 +160,12 @@ final class PandaOutput {
                         } else { alive = "" }
                         var carLeft = connection.leftProjectionPage
                         if case .carLeftPage? = error as? TailingError { carLeft = true }
+                        // 「握手等不到车机」也当作车机没准备好：10922/10710 迟迟不回连，
+                        // 说明它这会儿根本不在投屏流程里，不是链路断了。这种情况以前也按
+                        // 快速退避连敲，等于每 6 秒去敲一次门，车机每被敲一次就开一条 10711 又关掉。
+                        var carNotReady = false
+                        if case .timeout(let what)? = error as? TailingError,
+                           what.contains("10710") || what.contains("10922") { carNotReady = true }
                         // 公告口 10930 被车机拒（61）不是断链：车机正忙着切页，
                         // 下一轮打招呼它就接了（08:23:38.58 被拒，0.36 秒后 10922 就回来了）。
                         // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
@@ -156,22 +173,32 @@ final class PandaOutput {
                         if case .system(let what, let code)? = error as? TailingError,
                            code == 61, what.contains("10930") { announcementBusy = true }
                         if carLeft {
-                            // 车机用 0x10600 明确说了「我切走了」，这一轮是按它自己的节奏结束的。
-                            // 不累加重连次数、退避压回 50 ms：它一切回投屏页就能立刻握手，
-                            // 不再走「等 6 秒看门狗 → 判死 → 白丢一轮 2.4 秒握手」那条路。
+                            // 车机用 0x10600 明确说了「我切走了」。这一轮按它自己的节奏结束，
+                            // 但不能再「立刻重建握手 + 50 ms 连敲」：它在自己页面上根本不接公告口，
+                            // 敲得越勤，它越会反复开 10711 又立刻关（11:53:44 那次 4 分钟 171 次）。
                             attempt = 1
-                            announcementBusyRounds = 0
-                            onLog(CWL("车机切走投屏页，立刻重建握手{1}", [alive]))
+                            waitingForCar = true
+                            onLog(CWL("车机切走投屏页，按「等它回来」处理，不抢连接{1}", [alive]))
                             // 这句只在车机真的报了「离开投屏页」时才说，
                             // 否则界面会跟着 61 重试一遍遍闪同一句话。
                             report(CWL("车机已离开投屏页面，正在保活等待其返回…"))
-                        } else if announcementBusy, announcementBusyRounds < 3 {
-                            announcementBusyRounds += 1
+                        } else if carNotReady {
+                            // 车机没回连：不进界面提示（它可能只是短暂忙），只记诊断、
+                            // 按「等它回来」的慢节奏重试，避免把它敲成探测风暴。
                             attempt = 1
-                            onLog(CWL("车机暂时拒了公告口 10930（61），正在重试{1}", [alive]))
+                            waitingForCar = true
+                            onLog(CWL("车机没在限时内回连（{1}），按「等它回来」处理{2}",
+                                      [String(describing: error.localizedDescription), alive]))
+                        } else if announcementBusy {
+                            // 公告口 61 = 车机不在投屏页/还没准备好，不是断链。
+                            // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
+                            attempt = 1
+                            waitingForCar = true
+                            onLog(CWL("车机暂时拒了公告口 10930（61），等它准备好再敲{1}", [alive]))
                         } else {
-                            // 61 连出 3 次以上就不是「正忙」了，按正常失败退避，别一直 50 ms 敲。
-                            if announcementBusy { announcementBusyRounds += 1 }
+                            // 真的断了（RST / 读超时 / 绑定失败）：退出「等车机」模式，回到快速退避。
+                            waitingForCar = false
+                            waitBackoff = 0
                             onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
                         }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
@@ -181,10 +208,22 @@ final class PandaOutput {
                         // ECONNREFUSED、自己退避 2 秒再来，回连因此固定卡在 2~3 秒。
                         connection.prepareForRetry()
                         connection.useCachedAddressIfAllowed()
-                        // 退避只跟 attempt 走，不加「车机离开就放慢」：放慢会让用户点回投屏页时
-                        // 最多白等一个放慢周期，而车机要靠我们反复打招呼才会回拨 10922。
-                        let backoff = min(0.05 * Double(attempt), 0.3)
-                        onLog(String(format: CWL("退避 %.0f ms 后重新握手"), backoff * 1000))
+                        // 正常断链：50→300 ms 快速重试，避免正常的车机抖动被拖成秒级。
+                        // 车机明确不在投屏页：1 秒起翻倍、上限 2 秒。它在自己页面上只会回 61，
+                        // 敲得越密越糟——车门把手一样，它没准备好就一直在门口拍。
+                        let backoff: TimeInterval
+                        if waitingForCar {
+                            waitBackoff = min(max(waitBackoff * 2, 1.0), 2.0)
+                            backoff = waitBackoff
+                        } else {
+                            waitBackoff = 0
+                            backoff = min(0.05 * Double(attempt), 0.3)
+                        }
+                        if waitingForCar {
+                            onLog(String(format: CWL("等车机回来：%.1f 秒后再敲一次"), backoff))
+                        } else {
+                            onLog(String(format: CWL("退避 %.0f ms 后重新握手"), backoff * 1000))
+                        }
                         Thread.sleep(forTimeInterval: backoff)
                     }
                 }

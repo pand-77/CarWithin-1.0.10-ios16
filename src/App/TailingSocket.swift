@@ -8,6 +8,12 @@ final class TailingSocket: @unchecked Sendable {
     private let writer = NSLock()
     private let operations = DispatchGroup()
     private var descriptor: Int32
+    /// 这条连接累计收到多少字节。用来区分「车机只是探活（一个字节都不发）」和
+    /// 「车机真的开始协商了又断」——前者不该判链路故障，后者必须判。
+    private var receivedBytes = 0
+
+    /// 本连接累计收到的字节数（只增不减）。
+    var bytesReceived: Int { lock.lock(); defer { lock.unlock() }; return receivedBytes }
 
     private init(_ descriptor: Int32) { self.descriptor = descriptor }
     deinit { close() }
@@ -99,6 +105,7 @@ final class TailingSocket: @unchecked Sendable {
                     deadline = timeout.map { Self.now + $0 }
                 }
                 offset += received
+                lock.lock(); receivedBytes += received; lock.unlock()
             } else if received == 0 { throw TailingError.closed }
             else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
                 throw TailingError.system(CWL("接收 TCP"), errno)

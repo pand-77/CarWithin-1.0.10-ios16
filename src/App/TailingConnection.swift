@@ -108,6 +108,10 @@ final class TailingConnection: @unchecked Sendable {
     /// 所以给到 180 秒——期间 10922 的心跳还在，链路是活的，没必要拆。
     /// 超过这个数就当车机漏发 4113，按正常失败处理，免得永久挂在一个空等里。
     private let screenYieldLimit: TimeInterval = 180
+    /// 10711 零字节探测的计数与限频时间：车机停在自己页面时每 200~400 ms 敲一次 10711
+    /// 再立刻关（实测 35 秒 140 次），全打出来会把真日志淹掉，所以按时间窗汇总。
+    private var probeOnlyCount = 0
+    private var probeOnlyLoggedAt: TimeInterval = 0
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -420,6 +424,19 @@ final class TailingConnection: @unchecked Sendable {
         return socket
     }
 
+    /// 10711 零字节探测的限频记录：3 秒汇总一行，不参与任何判据。
+    private func noteProbeOnly(_ error: Error) {
+        condition.lock()
+        probeOnlyCount += 1
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = now - probeOnlyLoggedAt >= 3
+        let count = probeOnlyCount
+        if due { probeOnlyLoggedAt = now; probeOnlyCount = 0 }
+        condition.unlock()
+        guard due else { return }
+        log("车机在媒体控制口做了 \(count) 次零字节探测（最近一次：\(error.localizedDescription)），不判链路中断，会话与退避都不动")
+    }
+
     /// 记一条「刚刚发生过什么」，供让屏时还原上下文。不落日志、不参与判据。
     private func noteEvent(_ text: String) {
         condition.lock()
@@ -570,11 +587,22 @@ final class TailingConnection: @unchecked Sendable {
                 } else {
                     DispatchQueue.global(qos: .userInitiated).async { [self] in
                         let began = Date()
+                        // 车机停在自己页面时只做 TCP 探测：连上、一个字节不发、立刻关。
+                        // 以前每次探测都被当成「媒体控制通道断了」，于是拆会话、重新握手、
+                        // 再被探测，35 秒里循环 163 次永远回不来（11:49 那次日志）。
+                        // 判据用「这条连接累计收到 0 字节」，连半条消息都没收全也算探测。
                         do {
                             if port == ports.auxiliary { try auxiliary(socket) }
                             else { try control(socket) }
                         } catch {
                             let channel = port == ports.auxiliary ? CWL("媒体控制 TCP{1}", [String(describing: port)]) : CWL("会话控制 TCP{1}", [String(describing: port)])
+                            if port == ports.auxiliary, socket.bytesReceived == 0 {
+                                // 零字节连接 = 车机在探活，不是会话失败。不动链路、不动退避，
+                                // 只按时间窗记一行，等它真的把字节发上来才做正式判定。
+                                socket.close()
+                                noteProbeOnly(error)
+                                return
+                            }
                             // 8 ms 断开是被拒，200 ms 断开是在等超时，两者含义完全不同。
                             log("\(channel) 断开：存活 \(Int(Date().timeIntervalSince(began) * 1000)) ms（\(error.localizedDescription)）")
                             // 拆会话时旧 socket 也会在这里抛错，按代次丢弃，别误杀新一轮。
