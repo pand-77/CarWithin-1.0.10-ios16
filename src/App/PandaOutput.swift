@@ -205,6 +205,13 @@ final class PandaOutput {
                             attempt = 1
                             waitingForCar = true
                             waitingCarIsFresh = false
+                            // 1.17：切页作废的这一下，把监听一起拆掉——这是 1.5 的原样做法
+                            // （它的 close() 里 servers.forEach { $0.close() }）。1.13/1.14 只剪不拆，
+                            // 车机还能无限连 10711，于是不重拨 10922（卡 60~94 秒）；1.16 只等不剪，
+                            // 于是要陪它 10 秒。剪和拆必须同时做，缺一个就出问题。
+                            // 拆了之后下一轮 start() 会重新绑，中间这 0.3~0.5 秒就是让它在 10711 上
+                            // 吃一次 refused，把它推回「App 不在了」的初始态。
+                            connection.dropListeners()
                             // 车机刚切页：3 秒内的第一次给它快敲一次（见 fastKnock 的说明）。
                             let nowPage = ProcessInfo.processInfo.systemUptime
                             // 上一轮刚因切页作废过，就先把不足 1 秒的那段等完；隔得够远就照旧 0.3 秒快敲，

@@ -289,7 +289,10 @@ final class TailingConnection: @unchecked Sendable {
                 // 12:19 卡 94 秒、12:39 卡 60 秒，都是 multimedia_btmusic / launcher_home 的半截轮次，
                 // 会话寿命都只有约 1 秒。半截时改成陪它走完——1.12 的现场是车机 9.4~12.2 秒后
                 // 自己关会话，26 轮零死态。慢一点，但不会一去不回。
-                let cutLimit: TimeInterval = (video != nil) ? 0.25 : 15
+                // 1.17：半截会话也回到 0.25 秒快剪（1.16 的 15 秒陪等实测要 10.14~10.24 秒才回来，
+                // 最差一轮从切页到出画 19.76 秒）。剪得快本身不是问题，问题在剪的时候没拆监听——
+                // 那一半已经由 PandaOutput 的 carLeft 分支补上了。
+                let cutLimit: TimeInterval = 0.25
                 if now - awaySince > cutLimit {
                     // 1.14：这里不再给车机发「停止投屏」。1.13 在活着的控制口上发过一次
                     // 0x20590(control:0)，车机收到后认定「App 收工了」，从此只敲 10711、
