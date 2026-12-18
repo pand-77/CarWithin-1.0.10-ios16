@@ -283,8 +283,11 @@ final class TailingConnection: @unchecked Sendable {
                 // 1.10 又为了躲那个死态改成持仓 15 秒，于是 17:39:55 那段连作废两轮、黑了 31.6 秒。
                 // 0.25 秒只是吸收车机连发三四条 0x10600 的 50~120 毫秒抖动。
                 if now - awaySince > 0.25 {
-                    farewell()
-                    throw TailingError.timeout(CWL("车机停在自己页面超过 3 秒，交回重连"))
+                    // 1.14：这里不再给车机发「停止投屏」。1.13 在活着的控制口上发过一次
+                    // 0x20590(control:0)，车机收到后认定「App 收工了」，从此只敲 10711、
+                    // 再也不拨 10922（12:19 那份日志：0 次 10922 回连 + 406 次 10711，卡 94 秒）。
+                    // 1.5 的做法是安静关掉，让它当成掉线自己重拨——它从来没锁过。
+                    throw TailingError.timeout(CWL("车机停在自己页面，交回重连"))
                 }
                 // 把计时起点往后推：等着它回来的这段时间不算「车机没回连」。
                 halfStarted = Date()
@@ -307,7 +310,11 @@ final class TailingConnection: @unchecked Sendable {
             // controlWaitLimit 从 1.2 秒起，每被打断一次翻倍（上限 6 秒），10922 一起来就复位。
             if reverseControl == nil, Date().timeIntervalSince(halfStarted) > controlWaitLimit {
                 let limit = Int(controlWaitLimit * 1000)
-                controlWaitLimit = min(controlWaitLimit * 2, 6)
+                // 1.14：上限从 6 秒压到 2 秒。翻倍本是为了容忍慢轮，但一轮卡过之后，
+                // 后面每一轮「等车机回来」都至少 6 秒才放手，会把「车机 0.2 秒就回连」
+                // 生生拖成 6 秒（12:19 那份日志里 1.2→2.4→4.8→6→6 就是这么涨上去的）。
+                // 2 秒仍高于 10922 的 P95 1.15 秒，够容忍正常慢轮。
+                controlWaitLimit = min(controlWaitLimit * 2, 2)
                 throw TailingError.timeout(CWL("车机未在 {1} ms 内回连会话控制口 10922，主动重试",
                                                 [String(describing: limit)]))
             }
@@ -956,22 +963,8 @@ final class TailingConnection: @unchecked Sendable {
         }
     }
 
-    /// 车机停在自己页面、这一轮要作废时，先在还活着的控制口上把「停止投屏」说清楚，再交给
-    /// 重连循环关 socket。1.5~1.9 是静默剪线（fail 里 announcesStop=false，一声不响把 socket
-    /// 关掉），车机那边留着半条会话记录：12:23 那段 4 秒内被连拆三次之后，整整两分钟 10922
-    /// 一次都没再开过，只有 10711 每 200 毫秒空敲，重启 App、换版本、换网段都无效，
-    /// 只有车机重启能清。0x10600 的空确认在第一次收到时已经回过，这里只补停止投屏。
-    /// 调用点已经在 condition 锁内（握手循环持锁等待），这里不再加锁。
-    private func farewell() {
-        guard let reverse = reverseControl else { return }
-        do {
-            try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.15)
-            log(CWL("车机停在自己页面，已在活着的控制口上发出停止投屏，再交回重连"))
-        } catch {
-            log(CWL("收工前的停止投屏没发出去：{1}", [String(describing: error.localizedDescription)]))
-        }
-    }
-
+    /// 在活着的控制口上发 0x20590（开始 / 停止投屏）。
+    /// 注意：1.14 起「作废本轮」不再发 control:0，只有车机重连换口这类正常路径才会用到它。
     private func sendMirrorControl(_ socket: TailingSocket, start: Bool, identifier: UInt32,
                                    timeout: TimeInterval) throws {
         let payload = try TailingProtocol.json(["control": start ? 1 : 0])

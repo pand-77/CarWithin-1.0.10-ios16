@@ -261,20 +261,23 @@ final class PandaOutput {
                         connection.prepareForRetry()
                         connection.useCachedAddressIfAllowed()
                         // 正常断链：50→300 ms 快速重试，避免正常的车机抖动被拖成秒级。
-                        // 车机明确不在投屏页：切页后第一次 0.3 秒就敲（它 0.2 秒内就回连），
-                        // 之后 1 秒起翻倍、上限 2 秒。它在自己页面上只会回 61，
-                        // 敲得越密越糟——车门把手一样，它没准备好就一直在门口拍。
+                        // 车机明确不在投屏页：第一次 0.3 秒就敲（它 0.2 秒内就回连），
+                        // 之后固定 0.5 秒一次。1.13 这里是 1 秒起翻倍、上限 2 秒，再叠上
+                        // carLeftSpacing 的 1 秒下限，等于把「车机 0.2 秒就回连」拖成最多 3 秒
+                        // 才发现（12:19 那份死态日志里一轮比一轮晚）。0.5 秒仍慢于它的回连节拍，
+                        // 不算连敲；accept() 的零字节探测本来就不判链路故障。
                         var backoff: TimeInterval
                         if waitingForCar {
                             if fastKnock {
-                                // 只快这一次，后面照旧 1→2 秒：车机真没准备好时不能连敲。
                                 fastKnock = false
                                 waitBackoff = 0
                                 backoff = 0.3
                             } else {
-                                waitBackoff = min(max(waitBackoff * 2, 1.0), 2.0)
-                                backoff = waitBackoff
+                                waitBackoff = 0.5
+                                backoff = 0.5
                             }
+                            // 1.5 的「1 秒内只收工一次」：连续作废时把不足 1 秒的那段等完，
+                            // 否则会在车机上连拆会话（12:23 那次 4 秒拆 3 次，10922 两分钟没再开）。
                             if carLeftSpacing > 0 { backoff = max(backoff, carLeftSpacing) }
                         } else {
                             waitBackoff = 0
