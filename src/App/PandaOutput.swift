@@ -148,6 +148,8 @@ final class PandaOutput {
                 // （详见下面 waitingForCar 分支里的说明）。
                 var waitingSince: TimeInterval = 0
                 var waitingCarIsFresh = false
+                var waitedOnce = false
+                var warnedWait = false
                 while active {
                     let connectedBefore = connectedAt
                     do {
@@ -205,13 +207,7 @@ final class PandaOutput {
                             attempt = 1
                             waitingForCar = true
                             waitingCarIsFresh = false
-                            // 1.17：切页作废的这一下，把监听一起拆掉——这是 1.5 的原样做法
-                            // （它的 close() 里 servers.forEach { $0.close() }）。1.13/1.14 只剪不拆，
-                            // 车机还能无限连 10711，于是不重拨 10922（卡 60~94 秒）；1.16 只等不剪，
-                            // 于是要陪它 10 秒。剪和拆必须同时做，缺一个就出问题。
-                            // 拆了之后下一轮 start() 会重新绑，中间这 0.3~0.5 秒就是让它在 10711 上
-                            // 吃一次 refused，把它推回「App 不在了」的初始态。
-                            connection.dropListeners()
+                            waitedOnce = false
                             // 车机刚切页：3 秒内的第一次给它快敲一次（见 fastKnock 的说明）。
                             let nowPage = ProcessInfo.processInfo.systemUptime
                             // 上一轮刚因切页作废过，就先把不足 1 秒的那段等完；隔得够远就照旧 0.3 秒快敲，
@@ -220,6 +216,16 @@ final class PandaOutput {
                                 carLeftSpacing = max(0, 1 - (nowPage - lastCarLeftAbortAt))
                             }
                             lastCarLeftAbortAt = nowPage
+                            // 1.18：只有「半截会话」（10710 从没连上）才在剪断的同时拆监听。
+                            // 三次死态（12:19 卡 94 秒 / 12:31 卡 60 秒 / 12:39 卡 60 秒）100% 是半截；
+                            // 完整会话被剪 7 次，车机 0.32~0.54 秒就重拨，那条路不许碰。
+                            // 1.5 的 close() 是「剪 + 拆」一起做（servers.forEach { $0.close() }），
+                            // 所以它又快又不锁；1.13/1.15 只剪不拆 → 车机无限连 10711、不重拨 10922。
+                            if connection.neverHadVideo, connection.dropListeners() {
+                                // 空窗至少 0.6 秒：车机每 200 ms 敲一次 10711，1.5 只空 50~300 ms
+                                // 会漏过去（它那两次 8.6 秒就是这么来的）。0.6 秒保证至少吃 2~3 次拒绝。
+                                carLeftSpacing = max(carLeftSpacing, 0.6)
+                            }
                             if nowPage - fastKnockAt > 3 {
                                 fastKnockAt = nowPage
                                 fastKnock = true
@@ -297,13 +303,26 @@ final class PandaOutput {
                             // 10922 开始——1.5 收工时本来就把监听一起关了，所以它从来不锁。
                             let nowWait = ProcessInfo.processInfo.systemUptime
                             if !waitingCarIsFresh { waitingCarIsFresh = true; waitingSince = nowWait }
-                            if nowWait - waitingSince > 3 {
+                            let waited = nowWait - waitingSince
+                            // 阶梯兜底：3 秒再拆一次（1 秒空窗），8 秒再拆一次（2 秒空窗）。
+                            // 空窗越长，车机越没有机会在 10711 上「保持会话还活着」的错觉。
+                            if waited > 8 {
                                 waitingSince = nowWait
+                                if connection.dropListeners() { backoff = 2.0 }
+                            } else if waited > 3, !waitedOnce {
+                                waitedOnce = true
                                 if connection.dropListeners() { backoff = 1.0 }
+                            }
+                            // 20 秒还没回来，就是车机侧卡住了，别再假装能自动修。
+                            if waited > 20, !warnedWait {
+                                warnedWait = true
+                                report(CWL("车机侧卡住了：请在车机上点一次亿连，或重启车机"))
                             }
                         } else {
                             waitBackoff = 0
                             waitingCarIsFresh = false
+                            waitedOnce = false
+                            warnedWait = false
                             backoff = min(0.05 * Double(attempt), 0.3)
                         }
                         if waitingForCar {

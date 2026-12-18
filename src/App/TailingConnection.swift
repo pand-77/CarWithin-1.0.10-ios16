@@ -56,6 +56,14 @@ final class TailingConnection: @unchecked Sendable {
     private var huid: String?
     private var signedHUID: Data?
     private var video: TailingSocket?
+    /// 本轮会话里 10710 是否连到过。1.18 用它区分「完整会话」和「半截会话」：
+    /// 三次死态（12:19 / 12:31 / 12:39）100% 是半截会话被剪断，完整会话从没出过事。
+    private var videoEverConnected = false
+    /// 本轮是不是半截会话（10710 从没连上）。重连循环用它决定剪断时要不要一起拆监听。
+    var neverHadVideo: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return !videoEverConnected
+    }
     private var reverseControl: TailingSocket?
     /// 车机实测「收到 0x70000000 保活 → 81 ms 内回 0x70000001 → 立刻回连 10711」。
     /// 它只认自己那 2 秒节拍，错过一次就白等两秒，所以关键节点上要按事件补一帧。
@@ -208,6 +216,9 @@ final class TailingConnection: @unchecked Sendable {
     }
 
     func start() throws -> InstrumentFrameSize {
+        // 新一轮从零开始记「本轮连没连上过视频」。只在 start() 复位：
+        // 放在 closeSessionOnly 里会被 fail → 抛错之前就清掉，外层就读不到半截状态了。
+        condition.lock(); videoEverConnected = false; condition.unlock()
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
         // 每轮先核对本机地址：地址变了旧监听口就没用了，必须按新地址重绑，
@@ -665,6 +676,7 @@ final class TailingConnection: @unchecked Sendable {
                     condition.lock()
                     if video == nil && !closed {
                         video = socket
+                        videoEverConnected = true
                         // 视频通道重新连上 = 车机回到投屏页了，撤掉「它不在」的标记，
                         // 否则宽限期和握手超时会被一直压着。
                         carLeftPage = false
