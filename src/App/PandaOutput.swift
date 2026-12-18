@@ -144,9 +144,9 @@ final class PandaOutput {
                 // 上一次因「车机切页」作废本轮的时刻。间隔沿用 1.5 的「1 秒内只收工一次」——
                 // 1.5 那段 610 秒在线 95.1% 的日志就是按 1 秒节流跑出来的，不用更保守。
                 var lastCarLeftAbortAt: TimeInterval = 0
-                // 等车机回来时连续敲门的次数。敲到 6 次（约 3 秒）它还不回 10922，
-                // 就拆监听逼它重新握手——详见下面 waitingForCar 分支里的说明。
-                var waitingKnockCount = 0
+                // 等车机回来的计时起点：超过 3 秒它还不回 10922，就拆监听逼它重新握手
+                // （详见下面 waitingForCar 分支里的说明）。
+                var waitingSince: TimeInterval = 0
                 var waitingCarIsFresh = false
                 while active {
                     let connectedBefore = connectedAt
@@ -226,7 +226,6 @@ final class PandaOutput {
                             // 按「等它回来」的慢节奏重试，避免把它敲成探测风暴。
                             attempt = 1
                             waitingForCar = true
-                            waitingCarIsFresh = false
                             onLog(CWL("车机没在限时内回连（{1}），按「等它回来」处理{2}",
                                       [String(describing: error.localizedDescription), alive]))
                             // 连着几轮连 10922 都拿不到：车机侧会话大概率已经卡死
@@ -251,7 +250,6 @@ final class PandaOutput {
                             // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
                             attempt = 1
                             waitingForCar = true
-                            waitingCarIsFresh = false
                             onLog(CWL("车机暂时拒了公告口 10930（61），等它准备好再敲{1}", [alive]))
                         } else {
                             // 真的断了（RST / 读超时 / 绑定失败）：退出「等车机」模式，回到快速退避。
@@ -290,17 +288,15 @@ final class PandaOutput {
                             // 只会在 10711 上无限重连（12:19 406 次 / 12:31 281 次，都 0 次 10922，
                             // 卡 60~94 秒）。这时拆掉监听，让它吃一次 ECONNREFUSED 才肯重新从
                             // 10922 开始——1.5 收工时本来就把监听一起关了，所以它从来不锁。
-                            if !waitingCarIsFresh { waitingCarIsFresh = true; waitingKnockCount = 0 }
-                            waitingKnockCount += 1
-                            if waitingKnockCount >= 6 {
-                                waitingKnockCount = 0
-                                if connection.dropListeners() {
-                                    backoff = 1.0
-                                }
+                            let nowWait = ProcessInfo.processInfo.systemUptime
+                            if !waitingCarIsFresh { waitingCarIsFresh = true; waitingSince = nowWait }
+                            if nowWait - waitingSince > 3 {
+                                waitingSince = nowWait
+                                if connection.dropListeners() { backoff = 1.0 }
                             }
                         } else {
                             waitBackoff = 0
-                            waitingKnockCount = 0
+                            waitingCarIsFresh = false
                             backoff = min(0.05 * Double(attempt), 0.3)
                         }
                         if waitingForCar {
