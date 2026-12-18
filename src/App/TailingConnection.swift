@@ -556,6 +556,24 @@ final class TailingConnection: @unchecked Sendable {
         sockets.forEach { $0.close() }
     }
 
+    /// 把 10922/10711/10710 的监听全部拆掉，下一轮 start() 会重新绑。
+    /// 1.5 的 close() 就是这么干的（servers.forEach { $0.close() }）；1.12 之后改成
+    /// 「监听一直绑着再握手」，省掉了端口 50~60 ms 的空窗——代价是车机的半截会话被剪断后，
+    /// 它还能无限次连上 10711，于是永远不重拨 10922：12:19 那份 406 次 10711 / 0 次 10922
+    /// 卡 94 秒，12:31 那份 281 次 / 0 次卡 60 秒，两次同签名。
+    /// 拆掉监听让它吃一次 ECONNREFUSED，它才会退回「App 不在了」重新从 10922 开始。
+    @discardableResult
+    func dropListeners() -> Bool {
+        condition.lock()
+        let stale = listeners
+        listeners.removeAll()
+        condition.unlock()
+        guard !stale.isEmpty else { return false }
+        stale.forEach { $0.close() }
+        log(CWL("车机只敲媒体口却不回连控制口：已拆掉 {1} 个监听，逼它重新握手", [String(describing: stale.count)]))
+        return true
+    }
+
     /// 重连循环用：代次 +1 让旧 socket 线程迟到的错误作废，清空会话状态后直接再握手。
     /// 监听口不动，所以车机随时敲门都能连上，不会因为端口被拆而吃 refused 再退避。
     func prepareForRetry() {
