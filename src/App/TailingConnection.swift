@@ -592,6 +592,23 @@ final class TailingConnection: @unchecked Sendable {
                 } else {
                     DispatchQueue.global(qos: .userInitiated).async { [self] in
                         let began = Date()
+                        // 1.20：孤立 10711 立即关闭。
+                        // 1.5 的日志里，车机单独连上 10711 时那条连接「存活 0 ms」就被关掉，
+                        // 紧接着 0.1~0.4 秒车机自己把 10922 拨回来（17:41:27.280 → 27.405 等三次）。
+                        // 反过来，1.18 把孤立 10711 保活了 36 秒 100+ 次，一条「断开」都没有，
+                        // 车机据此认定媒体通道还在，10922 全程 0 次。
+                        // 所以：控制口 10922 不在时，媒体控制口一律不接。
+                        if port == ports.auxiliary {
+                            condition.lock()
+                            let hasControl = reverseControl != nil
+                            condition.unlock()
+                            if !hasControl {
+                                socket.close()
+                                log(CWL("车机只连了媒体控制口 TCP{1}（10922 不在）：立即关闭，逼它重新握手",
+                                        [String(describing: port)]))
+                                return
+                            }
+                        }
                         // 车机停在自己页面时只做 TCP 探测：连上、一个字节不发、立刻关。
                         // 以前每次探测都被当成「媒体控制通道断了」，于是拆会话、重新握手、
                         // 再被探测，35 秒里循环 163 次永远回不来（11:49 那次日志）。
