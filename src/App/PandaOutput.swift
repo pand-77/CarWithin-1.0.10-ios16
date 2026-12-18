@@ -131,10 +131,6 @@ final class PandaOutput {
                 // 用户只看到「点了启动没反应」。攒够几轮就在界面上明说，别再让它无声重试。
                 var blindRounds = 0
                 var warnedBlind = false
-                // 端口探测的限频：只在「一轮从来没连上过」的盲区里探，15 秒最多一次。
-                // 这个状态本来就什么都连不上，探一下车机自己的 10922/10930 通不通，
-                // 是唯一能判断「它到底在等我们连」还是「它自己卡死了」的办法。
-                var lastProbeAt: TimeInterval = 0
                 // 切页之后的第一次敲门提前到 0.3 秒。13:02 那段 5 个来回全是同一个形状：
                 // 「等车机回来：2.0 秒后再敲一次」→ 敲完 0.19~0.2 秒车机就回连 10922。
                 // 也就是说那 2 秒里它早就准备好了，是我们自己在门口站着不敲。
@@ -248,11 +244,6 @@ final class PandaOutput {
                             // 冷启动那一段算得进去，投屏正常之后被卡死（12:23 那段）反而不提示。
                             if connectedAt == connectedBefore {
                                 blindRounds += 1
-                                let now = ProcessInfo.processInfo.systemUptime
-                                if now - lastProbeAt > 15 {
-                                    lastProbeAt = now
-                                    connection.probeCarListeners()
-                                }
                                 if blindRounds >= 4, !warnedBlind {
                                     warnedBlind = true
                                     report(CWL("车机一直只敲媒体口、没开控制口，请在车机上重启一次或断开热点重连"))

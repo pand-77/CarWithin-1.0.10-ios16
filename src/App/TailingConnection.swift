@@ -103,20 +103,12 @@ final class TailingConnection: @unchecked Sendable {
     private var screenYieldStarted: TimeInterval = 0
     /// 让屏结束后置位：下一帧必须重编成关键帧，否则车机拿到的是一串参考了已丢弃帧的 P 帧。
     private var screenResumed = false
-    /// 「让屏诊断」用：最近若干条控制通道事件的一句话摘要（只在内存里滚，不落日志）。
-    /// 车机发 4112 只说「我把屏幕让出去了」，不说让给谁；靠这条环形记录把前几秒的
-    /// 页面切换、昼夜切换、旁听口回连串起来，才能回答「为什么让、让给谁」。
-    private var recentEvents: [(at: TimeInterval, text: String)] = []
     /// 最近一次成功收到车机「逐帧请求」的时刻。让屏时它一定停拉，用它证明「是停止拉帧，不是断链」。
     private var lastFrameRequestAt: TimeInterval = 0
     /// 让屏最多等多久。实测 4112→4113 间隔 1.9~12 秒；倒车、屏保可能拖得更久，
     /// 所以给到 180 秒——期间 10922 的心跳还在，链路是活的，没必要拆。
     /// 超过这个数就当车机漏发 4113，按正常失败处理，免得永久挂在一个空等里。
     private let screenYieldLimit: TimeInterval = 180
-    /// 10711 零字节探测的计数与限频时间：车机停在自己页面时每 200~400 ms 敲一次 10711
-    /// 再立刻关（实测 35 秒 140 次），全打出来会把真日志淹掉，所以按时间窗汇总。
-    private var probeOnlyCount = 0
-    private var probeOnlyLoggedAt: TimeInterval = 0
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -474,92 +466,6 @@ final class TailingConnection: @unchecked Sendable {
         return socket
     }
 
-    /// 诊断用：车机只敲 10711、始终不开 10922 时，看它自己的 10922 与公告口 10930 到底开没开。
-    /// 开着说明它一直在等本机主动连（那就可以把主从掉过来）；关着说明它那边的会话已经卡死，
-    /// 手机侧怎么敲都敲不开，只能重启车机。只连一下就关，一个字节也不发。
-    func probeCarListeners() {
-        condition.lock()
-        let local = localIP
-        let remote = targetIP
-        condition.unlock()
-        guard !remote.isEmpty else { return }
-        for port in [ports.control, ports.announcement] {
-            DispatchQueue.global(qos: .utility).async { [self] in
-                guard let probe = try? TailingSocket.create() else { return }
-                defer { probe.close() }
-                do {
-                    try probe.connect(localIP: local, remoteIP: remote, port: port, timeout: 0.6)
-                    log(CWL("探测：车机 {1}:{2} 可连（它可能一直在等本机主动连）",
-                            [remote, String(describing: port)]))
-                } catch {
-                    log(CWL("探测：车机 {1}:{2} 连不上（{3}）",
-                            [remote, String(describing: port), error.localizedDescription]))
-                }
-            }
-        }
-    }
-
-    /// 10711 零字节探测的限频记录：3 秒汇总一行，不参与任何判据。
-    private func noteProbeOnly(_ error: Error) {
-        condition.lock()
-        probeOnlyCount += 1
-        let now = ProcessInfo.processInfo.systemUptime
-        let due = now - probeOnlyLoggedAt >= 3
-        let count = probeOnlyCount
-        if due { probeOnlyLoggedAt = now; probeOnlyCount = 0 }
-        condition.unlock()
-        guard due else { return }
-        log("车机在媒体控制口做了 \(count) 次零字节探测（最近一次：\(error.localizedDescription)），不判链路中断，会话与退避都不动")
-    }
-
-    /// 记一条「刚刚发生过什么」，供让屏时还原上下文。不落日志、不参与判据。
-    private func noteEvent(_ text: String) {
-        condition.lock()
-        let now = ProcessInfo.processInfo.systemUptime
-        recentEvents.append((now, text))
-        if recentEvents.count > 24 { recentEvents.removeFirst(recentEvents.count - 24) }
-        condition.unlock()
-    }
-
-    /// 取最近 N 秒内的事件摘要，用于「让屏是跟什么挨着的」。
-    private func recentEventSummary(within seconds: TimeInterval) -> String {
-        condition.lock()
-        let now = ProcessInfo.processInfo.systemUptime
-        let picked = recentEvents.filter { now - $0.at <= seconds }.map { $0.text }
-        condition.unlock()
-        return picked.isEmpty ? "无" : picked.joined(separator: " → ")
-    }
-
-    /// 把一包 payload 压成一行可读摘要，给 noteEvent 用。
-    private func briefEvent(_ command: UInt32, _ payload: Data) -> String {
-        var body = payload
-        // 0x10600 前 16 字节是头，真正的页面列表在后面，不去掉就只能记成「二进制」。
-        if command == 0x10600, body.count > 16 { body = body.dropFirst(16) }
-        guard !body.isEmpty else { return String(format: "0x%08x 空", command) }
-        guard let text = String(data: body, encoding: .utf8) else {
-            return String(format: "0x%08x ", command) + "\(body.count) 字节二进制"
-        }
-        let flat = text.replacingOccurrences(of: "\n", with: " ")
-            .split(separator: " ").joined(separator: " ")
-        return String(format: "0x%08x ", command) + String(flat.prefix(48))
-    }
-
-    /// 让屏归因：车机只说「让出去了」，不说让给谁；按前几秒的旁证给一个最可能的解释。
-    private func screenYieldGuess(_ recent: String) -> String {
-        var hints: [String] = []
-        // 实测 4 次让屏里有多次紧贴着 0x10200（昼夜/界面状态重报），
-        // 但 0x10200 单独出现并不等于让屏（17:30 那段连发三次也没让），所以只作旁证。
-        if recent.contains("0x00010200") { hints.append("界面状态重报(0x10200，昼夜/重绘)") }
-        if recent.contains("launcher_home") { hints.append("车机回桌面(launcher_home)") }
-        if recent.contains("multimedia_") { hints.append("多媒体/蓝牙页(multimedia_*)") }
-        if recent.contains("ac_home") || recent.contains("ac_seat") { hints.append("空调面板(ac_home/ac_seat)") }
-        if recent.contains("[旁听]") { hints.append("旁听口有回连(可能接管显示)") }
-        if hints.isEmpty {
-            return "前 3 秒无任何前兆，属于车机自己决定让屏（倒车影像/转向影像/屏保/系统弹窗）"
-        }
-        return hints.joined(separator: "、") + "，与让屏挨在一起，很可能是同一动作引起的"
-    }
-
     /// 只结束本轮会话的 socket 与定时器，入站监听口保持绑定。
     private func closeSessionOnly() {
         condition.lock()
@@ -652,7 +558,6 @@ final class TailingConnection: @unchecked Sendable {
             do { socket = try server.accept(remoteIP: targetIP) }
             catch { log("旁听 TCP\(port) 结束：\(error.localizedDescription)"); return }
             log("旁听 TCP\(port) 收到回连")
-            noteEvent("[旁听] TCP\(port) 收到回连")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 defer { socket.close() }
                 do {
@@ -697,10 +602,8 @@ final class TailingConnection: @unchecked Sendable {
                         } catch {
                             let channel = port == ports.auxiliary ? CWL("媒体控制 TCP{1}", [String(describing: port)]) : CWL("会话控制 TCP{1}", [String(describing: port)])
                             if port == ports.auxiliary, socket.bytesReceived == 0 {
-                                // 零字节连接 = 车机在探活，不是会话失败。不动链路、不动退避，
-                                // 只按时间窗记一行，等它真的把字节发上来才做正式判定。
+                                // 零字节连接 = 车机在探活，不是会话失败：关掉即可，不动链路、不动退避。
                                 socket.close()
-                                noteProbeOnly(error)
                                 return
                             }
                             // 8 ms 断开是被拒，200 ms 断开是在等超时，两者含义完全不同。
@@ -742,10 +645,6 @@ final class TailingConnection: @unchecked Sendable {
             noteInbound()
             // 帧级监听：保留字、帧头、命令字、长度全部可见，用来确认真实帧格式。
             log("RX +\(Int(Date().timeIntervalSince(sessionStart) * 1000))ms 0x\(String(format: "%08x", request.command)) n=\(request.payload.count) \(TailingConnection.hexPrefix(request.payload, limit: 16))")
-            // 让屏诊断：每条非保活命令压成一行存进环形缓冲，4112 到来时一次性摊开。
-            if request.command != 0x70000001 && request.command != 0x70000000 {
-                noteEvent(briefEvent(request.command, request.payload))
-            }
             var payload = Data()
             switch request.command {
             case 0x10000, 0x20000, 0x10740, 0x10040, 0x70000000:
@@ -909,13 +808,10 @@ final class TailingConnection: @unchecked Sendable {
                     log("车机状态 0x10460 再次到达，本会话已回包过，不再重复确认")
                 }
                 if yieldedNow {
-                    // 车机只说「让出去了」，从不说让给谁。这里把前 3 秒的控制通道事件摊开，
-                    // 加上链路与拉帧状态，再给一条最可能的归因——下次复现直接看这三行。
-                    let recent = recentEventSummary(within: 3)
+                    // 车机只说「让出去了」，从不说让给谁。这里把链路与拉帧状态摊开，
+                    // 下次复现直接看这两行。
                     log(CWL("车机把屏幕让出去了（4112），暂停送帧，不判链路故障"))
-                    log("  让屏前 3 秒控制通道：\(recent)")
                     log("  链路状态：\(linkState)；最后拉帧 \(sincePull < 0 ? "从未" : String(format: "%.2f 秒前", sincePull))")
-                    log("  归因推断：\(screenYieldGuess(recent))")
                 }
                 if resumedNow {
                     log("车机把屏幕还回来了（4113）：让出 \(String(format: "%.2f", yieldSeconds)) 秒，恢复送帧，下一帧强制关键帧")
