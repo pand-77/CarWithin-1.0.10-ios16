@@ -148,31 +148,12 @@ final class TailingConnection: @unchecked Sendable {
         let already = !listeners.isEmpty || closed
         condition.unlock()
         guard !already else { return false }
-        // 优化（基于 1.5，不动重连语义）：绑定前先核对当前 Wi-Fi 地址。
-        // DHCP 续租 / 换网后旧地址已不在网卡上，继续按旧 localIP 绑定会反复得到
-        // 49 = EADDRNOTAVAIL（不是 48 EADDRINUSE），车机敲不进来，表现为画面卡死。
-        refreshLocalAddress()
-        func bindAll() throws -> [(UInt16, TailingSocket)] {
-            var items: [(UInt16, TailingSocket)] = []
-            for port in [ports.control, ports.auxiliary, ports.video] {
-                let server = try TailingSocket.create()
-                do { try server.listen(localIP: localIP, port: port) }
-                catch { server.close(); items.forEach { $0.1.close() }; throw error }
-                items.append((port, server))
-            }
-            return items
-        }
         var servers: [(UInt16, TailingSocket)] = []
-        do {
-            servers = try bindAll()
-        } catch {
-            // 49 时刷新地址后整轮重绑一次（三个口必须同绑在新地址上，避免新旧地址混绑）。
-            // 只重试一次即停，避免重连风暴里刷出上千条 49。
-            if case TailingError.system(_, let code) = error, code == 49, refreshLocalAddress() {
-                servers = try bindAll()
-            } else {
-                throw error
-            }
+        for port in [ports.control, ports.auxiliary, ports.video] {
+            let server = try TailingSocket.create()
+            do { try server.listen(localIP: localIP, port: port) }
+            catch { server.close(); servers.forEach { $0.1.close() }; throw error }
+            servers.append((port, server))
         }
         // 旁听 10810/10811/10920/10921：只确认车机会不会走另一家的端口布局，不参与协商。
         for extra in [UInt16(10810), UInt16(10811), UInt16(10920), UInt16(10921)]
