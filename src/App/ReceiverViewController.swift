@@ -33,6 +33,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var settingsNavigation: UINavigationController?
     private let transportProbeButton = UIButton(type: .system)
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var lowDataWarningShown = false
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     /// 用户亲手按停后置位：自动重连流程看到它就必须收手，否则会自己把投屏又拉起来。
@@ -713,8 +714,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.stop()
             self?.statusLabel.text = message
         }
-        wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
+        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshNetworkAddresses()
+                // Wi-Fi 低数据模式会关闭后台 App 刷新、在非活跃时停止网络数据，
+                // 实测会让投屏画面卡死；NWPath.isConstrained 正是该模式的系统标志。
+                // 只记一次日志提醒，绝不主动改链路策略或降低推流质量。
+                if path.status == .satisfied && path.isConstrained && !self.lowDataWarningShown {
+                    self.lowDataWarningShown = true
+                    self.log(CWL("检测到当前 Wi-Fi 开启了低数据模式，可能导致投屏卡屏：请在「设置 → 无线局域网 → 当前网络」中关闭"))
+                } else if !path.isConstrained {
+                    self.lowDataWarningShown = false
+                }
+            }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
