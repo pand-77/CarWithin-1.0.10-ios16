@@ -76,12 +76,6 @@ final class PandaOutput {
         private let encodeProfileName: String
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
-        /// 编码会话因后台/锁屏（-12903）重建后，新会话的 SPS/PPS 与旧会话不同；
-        /// 车机低成本解码器不会跟着码流参数集重建，只会继续拿旧参数解新帧，画面就此钉死。
-        /// 这里标记需要重建车机视频通道（等价于手动切页），让车机新建解码器。
-        private var linkResetNeeded = false
-        private var encoderGeneration = 0
-        private var lastLinkResetAt = -Double.infinity
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
         private var latest: CVPixelBuffer?
@@ -166,8 +160,6 @@ final class PandaOutput {
                         if attempt == 1 { report(CWL("车机已离开投屏页面，正在保活等待其返回…")) }
                         // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
                         requestKeyframe()
-                        // 断链本身已经重建了车机会话，清掉可能残留的重建请求，避免新会话刚连上又立刻断。
-                        lock.withLock { linkResetNeeded = false }
                         // 只拆会话 socket，10922/10711/10710 的监听一直绑着再握手。
                         // 以前每轮都 close() 重建，端口会出现 50~60 ms 空窗，车机正好撞上就吃
                         // ECONNREFUSED、自己退避 2 秒再来，回连因此固定卡在 2~3 秒。
@@ -198,10 +190,6 @@ final class PandaOutput {
                     var shouldStop = false
                     try autoreleasepool {
                         try connection.checkHealth()
-                        if consumeLinkReset() {
-                            onLog(CWL("编码会话已重建，主动重建车机视频通道让车机新建解码器"))
-                            throw TailingError.timeout(CWL("编码会话重建，主动重连车机视频通道"))
-                        }
                         let ready = queue.sync { latest != nil }
                         if !ready {
                             // 只在「曾经出过画面、随后解码会话失效」时启用 1.5 秒兜底，
@@ -224,10 +212,6 @@ final class PandaOutput {
                             return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                         }
                         guard let result else {
-                            if consumeLinkReset() {
-                                onLog(CWL("编码会话已重建，主动重建车机视频通道让车机新建解码器"))
-                                throw TailingError.timeout(CWL("编码会话重建，主动重连车机视频通道"))
-                            }
                             // Preserve the pending pull request until an encodable frame is available.
                             var recovered: H264EncodedFrame?
                             for _ in 0..<20 where active && recovered == nil {
@@ -350,7 +334,6 @@ final class PandaOutput {
                             guard let self else { return }
                             self.lock.withLock { self.encoded = result }
                         }
-                        lock.withLock { encoderGeneration += 1 }
                         lastKeyframe = -.infinity
                     }
                     guard let encoder else { return nil }
@@ -371,23 +354,9 @@ final class PandaOutput {
                     encoder = nil
                     lastKeyframe = -.infinity
                     lock.withLock { encoded = nil }
-                    // 曾成功建立过编码会话才需要让车机重建解码器；首次创建失败只是起步阶段。
-                    lock.withLock { if encoderGeneration > 0 { linkResetNeeded = true } }
                     logCodecFailure(CWL("编码"), error)
                     return nil
                 }
-            }
-        }
-
-        /// 8 秒内最多触发一次，避免后台反复进出导致链路抖动。
-        private func consumeLinkReset() -> Bool {
-            lock.withLock {
-                guard linkResetNeeded else { return false }
-                linkResetNeeded = false
-                let now = ProcessInfo.processInfo.systemUptime
-                guard now - lastLinkResetAt >= 8 else { return false }
-                lastLinkResetAt = now
-                return true
             }
         }
 
