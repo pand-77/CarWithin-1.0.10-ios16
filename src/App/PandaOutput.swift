@@ -57,6 +57,8 @@ final class PandaOutput {
         private var skipping = false
         private var decoded: CVPixelBuffer?
         private var decodeError: Error?
+        private var lastFrameAt: TimeInterval = 0
+        private var hadFrame = false
         private var encoded: Result<H264EncodedFrame, Error>?
 
         /// 一条连接跑完整个会话：断链只拆会话、重新握手，不再重建对象。
@@ -178,6 +180,7 @@ final class PandaOutput {
             let size = try connection.start()
             guard active else { return }
             connectedAt = ProcessInfo.processInfo.systemUptime
+            queue.sync { lastFrameAt = connectedAt; hadFrame = false }
             report("车机已连接 · \(size)，等待 CarPlay 画面…")
             if active {
                 onLog("车机使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")
@@ -188,7 +191,17 @@ final class PandaOutput {
                     try autoreleasepool {
                         try connection.checkHealth()
                         let ready = queue.sync { latest != nil }
-                        if !ready { Thread.sleep(forTimeInterval: 0.05); return }
+                        if !ready {
+                            // 只在「曾经出过画面、随后解码会话失效」时启用 1.5 秒兜底，
+                            // 首次启动的首帧实测要 1.8~1.9 秒，不能套用这个阈值。
+                            let stalled = queue.sync { () -> (Bool, TimeInterval) in
+                                (hadFrame, ProcessInfo.processInfo.systemUptime - lastFrameAt)
+                            }
+                            if stalled.0 && stalled.1 > 1.5 {
+                                throw TailingError.timeout(CWL("解码会话失效后未恢复画面"))
+                            }
+                            Thread.sleep(forTimeInterval: 0.05); return
+                        }
                         let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                         if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return }
                         try connection.waitForH264Request()
@@ -288,7 +301,7 @@ final class PandaOutput {
                         return (decoded, decodeError)
                     }
                     if let error { throw error }
-                    if let image { latest = image; fresh = true }
+                    if let image { latest = image; fresh = true; lastFrameAt = ProcessInfo.processInfo.systemUptime; hadFrame = true }
                 } catch {
                     decoder?.invalidate()
                     decoder = nil
