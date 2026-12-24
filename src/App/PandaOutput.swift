@@ -292,7 +292,10 @@ final class PandaOutput {
                 } catch {
                     decoder?.invalidate()
                     decoder = nil
-                    lock.withLock { decoded = nil; decodeError = nil }
+                    // 解码会话失效（-12903）后必须清掉缓存的最后一帧，否则推帧循环会把
+                    // 同一张旧画面按 27 FPS 反复推给车机：日志帧率正常、车机屏幕却钉死。
+                    // 清掉后推帧循环会等新 IDR；拿不到就自动重连，不再用旧帧假装在推流。
+                    lock.withLock { decoded = nil; decodeError = nil; latest = nil }
                     waitingForIDR = true
                     logCodecFailure(CWL("解码"), error)
                     requestKeyframe()
