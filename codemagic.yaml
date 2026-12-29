@@ -1,0 +1,32 @@
+workflows:
+  panda-unsigned-ipa:
+    name: Panda Unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Verify keychain entitlements
+        script: |
+          set -e
+          plutil -key keychain-access-groups App/TDSCarKit.entitlements
+          plutil -key keychain-access-groups App/Panda.entitlements
+          echo "keychain-access-groups 已写入 entitlements，自签时必须保留该项与 wifi-info"
+      - name: Stage CarPlay identity
+        script: python3 tools/stage_identity.py .
+      - name: Build unsigned arm64 app
+        script: |
+          set -o pipefail
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build 2>&1 | tee build.log | tail -n 80
+      - name: Package IPA
+        script: |
+          set -e
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
+          cd out && zip -qry ../Panda-unsigned.ipa Payload
+          ls -lh ../Panda-unsigned.ipa
+    artifacts:
+      - Panda-unsigned.ipa
+      - build.log
