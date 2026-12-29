@@ -1,0 +1,31 @@
+workflows:
+  panda-unsigned-ipa:
+    name: Panda 1.5 Opt Unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Stage CarPlay identity
+        script: python3 tools/stage_identity.py src
+      - name: Generate Xcode project
+        script: cd src && python3 Tools/generate_project.py
+      - name: Build unsigned arm64 app
+        script: |
+          set -o pipefail
+          cd src
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination generic/platform=iOS \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            -derivedDataPath build/source 2>&1 | tee build.log | tail -n 80
+      - name: Package IPA
+        script: |
+          set -e
+          mkdir -p "$CM_BUILD_DIR/out/Payload"
+          cp -R "$CM_BUILD_DIR/src/build/source/Build/Products/Release-iphoneos/TDSCarKit.app" "$CM_BUILD_DIR/out/Payload/"
+          cd "$CM_BUILD_DIR/out"
+          zip -qry "$CM_BUILD_DIR/mini-1.5-opt.ipa" Payload
+          ls -lh "$CM_BUILD_DIR/mini-1.5-opt.ipa"
+    artifacts:
+      - mini-*.ipa
+      - src/build.log
