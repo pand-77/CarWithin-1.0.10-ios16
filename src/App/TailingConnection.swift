@@ -260,8 +260,50 @@ final class TailingConnection: @unchecked Sendable {
         return mediaSize
     }
 
-    func waitForH264Request() throws {
-        _ = try readFrameRequest()
+    /// 返回 true 表示本轮经历了「视频口 10710 短暂断开后车机自行回连」，调用方要立刻请求新 IDR。
+    @discardableResult
+    func waitForH264Request() throws -> Bool {
+        do {
+            _ = try readFrameRequest()
+            return false
+        } catch let error as TailingError {
+            guard case .channel(let label, _) = error, label.contains(CWL("等待视频拉帧请求")) else {
+                throw error
+            }
+            return try waitForVideoRecovery(error)
+        }
+    }
+
+    /// 视频口掉了不等于整条链路失败：保住 10922/10711，清掉死掉的 video 句柄让监听口
+    /// 能接住车机回连，每 0.3 秒补一帧保活催它，最多等 5 秒。期间控制/媒体口也断了
+    /// 或车机报切页，立刻交回原错误走 1.5 既有的整链重连。
+    private func waitForVideoRecovery(_ original: Error) throws -> Bool {
+        let began = ProcessInfo.processInfo.systemUptime
+        condition.lock()
+        let sessionAlive = failure == nil && !closed && !carLeftPage && mediaStarted
+        if sessionAlive, let dead = video {
+            dead.close()
+            video = nil
+            sentH264Prefix = false
+        }
+        condition.unlock()
+        guard sessionAlive else { throw original }
+        log(CWL("视频口 10710 断开，保住 10922/10711 等车机回连（最多 5 秒）"))
+        while ProcessInfo.processInfo.systemUptime - began < 5 {
+            try checkHealth()
+            condition.lock()
+            let left = carLeftPage
+            let back = video != nil
+            condition.unlock()
+            if left { throw TailingError.carLeftPage }
+            if back {
+                log(CWL("车机已自行回连 10710，视频通道恢复，请求新关键帧"))
+                return true
+            }
+            pokeKeepAlive()
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        throw original
     }
 
     // 视频请求与发送由同一个会话任务顺序执行。
