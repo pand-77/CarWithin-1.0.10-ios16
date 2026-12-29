@@ -162,6 +162,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var running = false
     private static let projectURL = URL(string: "https://github.com/xmz28/CarWithin")!
     private var lines: [String] = []
+    private var lastLogAt: TimeInterval = 0
     private let logClock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -1683,8 +1684,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
     private func log(_ message: String) {
+        let now = ProcessInfo.processInfo.systemUptime
         let timestamp = logClock.string(from: Date())
-        lines.append("\(timestamp)  \(message)")
+        // 两行之间超过 2 秒说明停帧/挂起，单独插一行，方便从日志直接定位卡住的时刻。
+        if lastLogAt > 0, now - lastLogAt > 2 {
+            let gap = String(format: "⏱ 空档 %.1fs（疑似停帧/挂起）", now - lastLogAt)
+            let gapLine = "\(timestamp)  \(gap)"
+            lines.append(gapLine)
+            LocalDiagnosticLog.append(gapLine)
+        }
+        lastLogAt = now
+        let line = "\(timestamp)  \(message)"
+        lines.append(line)
         // 200 行只够装两三次回连，一长会话就把开头（本机/车机地址、首帧时刻）挤掉，
         // 上次那份日志缺车机 IP 就是这个原因。文件里是全量的，屏幕缓冲放宽到 600 行。
         if lines.count > 600 { lines.removeFirst(lines.count - 600) }
@@ -1692,7 +1703,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             logView.text = lines.joined(separator: "\n")
             if !logView.text.isEmpty { logView.scrollRangeToVisible(NSRange(location: logView.text.utf16.count - 1, length: 1)) }
         }
-        LocalDiagnosticLog.append("\(timestamp)  \(message)")
+        LocalDiagnosticLog.append(line)
         NSLog("[CarWithin] %@", message)
     }
 }
