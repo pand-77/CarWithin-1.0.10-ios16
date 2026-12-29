@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -32,6 +33,10 @@ final class BackgroundKeepAlive {
     private var restarts = 0
     private(set) var isRunning = false
     var onLog: ((String) -> Void)?
+    /// Siri / 通话 / 语音输入占用麦克风期间：静音保活主动退让，不与系统的
+    /// `.playAndRecord` / 蓝牙 HFP 路由对抢，改用短时后台任务窗口维持进程。
+    private var micInterrupted = false
+    private var interruptionTask: UIBackgroundTaskIdentifier = .invalid
 
     private static let lock = NSLock()
     private static var holding = false
@@ -53,18 +58,33 @@ final class BackgroundKeepAlive {
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-                // Resume whether or not iOS sets shouldResume: staying silent means being suspended.
-                self?.revive(reason: CWL("音频中断结束"))
+                guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                switch type {
+                case .began:
+                    self.beginInterruptionYield()
+                case .ended:
+                    let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                        .map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
+                    self.endInterruptionYield(shouldResume: options.contains(.shouldResume))
+                }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 // Every player is invalid after a media services reset; build a new one.
                 self?.player = nil
                 self?.revive(reason: CWL("系统媒体服务重置"))
             },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, self.isRunning else { return }
+                let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+                let session = AVAudioSession.sharedInstance()
+                self.onLog?(CWL("音频路由变化：原因 {1}，类别 {2}，输出 {3}，输入 {4}", [
+                    String(describing: raw), String(describing: session.category.rawValue),
+                    session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","),
+                    session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+                ]))
+                guard self.player?.isPlaying != true else { return }
                 self.revive(reason: CWL("音频路由变化"))
             }
         ]
@@ -86,17 +106,69 @@ final class BackgroundKeepAlive {
         watchdog?.invalidate(); watchdog = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        endInterruptionTask()
         player?.stop()
         player = nil
         CarPlayAudio.endMediaSession()
         onLog?(CWL("后台保持已关闭"))
     }
 
+    private func beginInterruptionYield() {
+        guard isRunning else { return }
+        micInterrupted = true
+        // 作废在途的 0.5/1/2 秒补试，避免它们继续把 .playback 抢回来。
+        retryGeneration += 1
+        player?.stop()
+        player = nil
+        if interruptionTask == .invalid {
+            interruptionTask = UIApplication.shared.beginBackgroundTask(withName: "CarWithin-AudioInterruption") { [weak self] in
+                self?.endInterruptionTask()
+            }
+        }
+        let session = AVAudioSession.sharedInstance()
+        onLog?(CWL("音频中断开始：静音保活退让，类别 {1}，输入 {2}，后台任务维持会话", [
+            String(describing: session.category.rawValue),
+            session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        ]))
+    }
+
+    private func endInterruptionYield(shouldResume: Bool) {
+        guard isRunning else { return }
+        micInterrupted = false
+        endInterruptionTask()
+        // Apple 中断规范：优先按 shouldResume 判断；但 iOS 16.4.1 偶发不置位，
+        // 静默不恢复意味着约 10 秒后被挂起，所以仍兜底 revive 一次。
+        revive(reason: shouldResume ? CWL("音频中断结束（可恢复）") : CWL("音频中断结束"))
+    }
+
+    private func endInterruptionTask() {
+        guard interruptionTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(interruptionTask)
+        interruptionTask = .invalid
+    }
+
+    /// 麦克风占用时系统的会话类别是 .playAndRecord / .record，或蓝牙已切到 HFP 输入；
+    /// 此时抢回 .playback 会打断语音并搅乱 CarPlay 音频路由，必须让路。
+    private func microphoneIsOccupied(_ session: AVAudioSession) -> Bool {
+        if micInterrupted { return true }
+        if session.category == .playAndRecord || session.category == .record { return true }
+        return session.currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+    }
+
     private var retryGeneration = 0
     private var lastFailureDetail: TimeInterval = 0
+    private var lastYieldLogAt: TimeInterval = 0
 
     private func revive(reason: String) {
         guard isRunning else { return }
+        if microphoneIsOccupied(AVAudioSession.sharedInstance()) {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastYieldLogAt > 5 {
+                lastYieldLogAt = now
+                onLog?(CWL("麦克风占用中，静音保活退让（{1}）", [String(describing: reason)]))
+            }
+            return
+        }
         restarts += 1
         let ok = play(reason: reason, hardReset: true)
         // 正常只记前三次和每第十次，失败则每次都记：一次抖动不该把日志刷满，
@@ -118,6 +190,7 @@ final class BackgroundKeepAlive {
         DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt - 1]) { [weak self] in
             guard let self, self.isRunning, self.retryGeneration == generation else { return }
             if self.player?.isPlaying == true { return }
+            if self.microphoneIsOccupied(AVAudioSession.sharedInstance()) { return }
             if self.play(reason: reason, hardReset: true) {
                 self.onLog?(CWL("后台保持已恢复（{1}，补试 {2} 次）", [String(describing: reason), String(describing: attempt)]))
             } else {
@@ -128,6 +201,7 @@ final class BackgroundKeepAlive {
 
     private func play(reason: String?, hardReset: Bool = false) -> Bool {
         let session = AVAudioSession.sharedInstance()
+        if microphoneIsOccupied(session) { return false }
         if reason == nil {
             onLog?(CWL("后台保持准备：类别 {1}，模式 {2}，选项 {3}，路由 {4}", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
         }
