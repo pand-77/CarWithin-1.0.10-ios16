@@ -204,7 +204,8 @@ final class PandaOutput {
                         }
                         let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                         if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return }
-                        try connection.waitForH264Request()
+                        let videoRecovered = try connection.waitForH264Request()
+                        if videoRecovered { requestKeyframe() }
                         nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
                         guard active else { shouldStop = true; return }
                         let result = queue.sync { () -> H264EncodedFrame? in
