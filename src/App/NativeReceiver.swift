@@ -60,7 +60,7 @@ final class NativeReceiver {
     private var sessionStartUptime: TimeInterval?
     private var loggedFirstVideo = false
     private var airPlayIdentity: AirPlayCredentials?
-    private let panda = PandaOutput()
+    private let panda = CfmotoOutput(name: "panda_pxc")
     var onPandaState: ((String) -> Void)?
     /// Main thread: the CarPlay car button was tapped (requestUI).
     var onCarUIRequested: (() -> Void)?
@@ -86,17 +86,25 @@ final class NativeReceiver {
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
-                self.panda.start(localAddress: configuration.address,
-                    targetAddress: configuration.pandaAutomaticAddress ? "" : target,
-                    profile: configuration.pandaProfile, frameRate: configuration.pandaFrameRate,
-                    bitrateOverride: configuration.outputBitrate.bitsPerSecond,
-                    encodeProfile: configuration.pandaEncodeProfile,
-                    sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height), phone: phone,
+                // 车机握手与传输改用新包 PXC 协议（10922 信令、10921 控制、10920 视频、10930 探测）；
+                // 画面尺寸/帧率/码率仍取 1.5 的 pandaProfile / pandaFrameRate / outputBitrate 设置。
+                let manualIP = configuration.pandaAutomaticAddress ? nil : target
+                let candidates = PxcConnection.dashboardAddresses(
+                    localAddresses: ReceiverConfiguration.localIPv4Addresses(), manual: manualIP)
+                let spec = configuration.pandaProfile.preferredSize
+                let bitrate = configuration.outputBitrate.bitsPerSecond
+                    ?? min(8_000_000, Int(Double(configuration.pandaFrameRate.bitrate) * configuration.pandaProfile.bitrateScale))
+                let profile = CfmotoProfile(width: spec.width, height: spec.height,
+                    fps: configuration.pandaFrameRate.rawValue, bitrate: bitrate,
+                    label: "熊猫 8 寸")
+                self.panda.start(localAddress: configuration.address, targetAddresses: candidates,
+                    phone: phone, profile: profile,
                     onState: { [weak self] in self?.onPandaState?($0) },
                     onLog: { [weak self] in self?.log($0) },
                     onInput: configuration.pandaHandlebarInput ? { [weak self, token = self.generation] event in
                         self?.handlePandaInput(event, generation: token)
                     } : nil,
+                    onStallRestart: nil,
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("车机解码恢复")) })
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }

@@ -37,11 +37,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          MINOR=$(git rev-list --count 1.0..HEAD 2>/dev/null || echo 0)
-          V="1.${MINOR}"
+          V="1.0"
           echo "APP_VERSION=$V" >> "$GITHUB_ENV"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" src/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" src/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 1" src/App/Info.plist
           echo "version: $V ($GITHUB_RUN_NUMBER)"
 
       - name: Stage CarPlay identity
@@ -74,7 +73,7 @@ jobs:
           set -e
           rm -rf out && mkdir -p out/Payload
           cp -R src/build/source/Build/Products/Release-iphoneos/TDSCarKit.app out/Payload/
-          IPA="mini-${APP_VERSION}.ipa"
+          IPA="Panda-${APP_VERSION}.ipa"
           cd out && zip -qry "../$IPA" Payload
           cd ..
           ls -lh "$IPA"
@@ -82,10 +81,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mini
-          # 产物名已改成 mini-<版本>.ipa，这里必须跟着改，
-          # 写死旧名的话 upload-artifact 匹配不到文件，页面上就没有可下载项。
-          path: mini-*.ipa
+          name: Panda-1.0
+          path: Panda-*.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
