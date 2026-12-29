@@ -1,6 +1,8 @@
 name: probe-macos
 on:
   workflow_dispatch:
+  push:
+    branches: [panda-1.5-opt]
 jobs:
   probe:
     runs-on: macos-latest
