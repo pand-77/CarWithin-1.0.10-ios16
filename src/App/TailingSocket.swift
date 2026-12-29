@@ -127,6 +127,48 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
+    /// 只在对面还能收的时候写一包：先探一次可写，探不到就整包丢掉。
+    /// 一个字节都不写，既不会把 TCP 流写成半包，也不会把送帧线程卡在 5 秒超时上。
+    @discardableResult
+    func writeIfRoom(_ data: Data, readyWait: TimeInterval = 0.35, timeout: TimeInterval = 2) throws -> Bool {
+        writer.lock()
+        defer { writer.unlock() }
+        let fd = try duplicate()
+        defer { release(fd) }
+        // 等一小会儿让车机把缓冲排空；一直排不空就整包丢掉，绝不写半个包。
+        let readyDeadline = Self.now + readyWait
+        var room = false
+        while !room {
+            var item = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let result = Darwin.poll(&item, 1, 50)
+            if result > 0 {
+                if item.revents & Int16(POLLNVAL) != 0 { throw TailingError.closed }
+                room = item.revents & Int16(POLLOUT) != 0
+            } else if result < 0 && errno != EINTR {
+                throw TailingError.system(CWL("发送 TCP"), errno)
+            }
+            if !room {
+                lock.lock(); let closed = descriptor < 0; lock.unlock()
+                if closed { throw TailingError.closed }
+                if Self.now >= readyDeadline { return false }
+            }
+        }
+        let deadline = Self.now + timeout
+        var offset = 0
+        while offset < data.count {
+            try wait(fd, events: Int16(POLLOUT), deadline: deadline, operation: CWL("发送车机数据"))
+            let sent = data.withUnsafeBytes {
+                Darwin.send(fd, $0.baseAddress!.advanced(by: offset), data.count - offset, 0)
+            }
+            if sent > 0 { offset += sent }
+            else if sent == 0 { throw TailingError.closed }
+            else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
+                throw TailingError.system(CWL("发送 TCP"), errno)
+            }
+        }
+        return true
+    }
+
     func close() {
         lock.lock()
         let fd = descriptor

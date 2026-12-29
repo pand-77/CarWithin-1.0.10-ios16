@@ -11,6 +11,32 @@ import UIKit
 /// 2. 手机向 仪表:10930 发一次探测帧（0x70000010），仪表回 {"status":true} 后手机主动断开；
 /// 3. 仪表反过来连回手机的三个端口，在 10922 上驱动控制握手（通道选择、身份、SN 校验）；
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
+// 注意：1.5 底座的 BackgroundKeepAlive 保持原样不动，这里只带音频接管标记供信令心跳判断；
+// 常态下 isActive 为 false，信令心跳保持上游默认的 2 秒节拍。
+/// 音频被 Siri / 系统导航接管的全局标记：
+/// 保活要靠它抢后台时间把静音播放抢回来，信令保活要靠它把空帧加密。
+enum AudioTakeover {
+    private static let lock = NSLock()
+    private static var until: TimeInterval = 0
+
+    static var isActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime < until
+    }
+    static func begin(seconds: TimeInterval = 90) {
+        lock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        until = max(until, now + seconds)
+        lock.unlock()
+    }
+    /// 接管结束也留一小段尾巴：Siri 刚说完的时候车机最容易拆链。
+    static func end(grace: TimeInterval = 15) {
+        lock.lock()
+        until = ProcessInfo.processInfo.systemUptime + grace
+        lock.unlock()
+    }
+}
+
 final class PxcConnection: @unchecked Sendable {
     struct MediaSize: Equatable {
         let width: Int
