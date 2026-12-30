@@ -1,0 +1,66 @@
+workflows:
+  panda-pxc-ios16:
+    name: panda-pxc-ios16
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Select Xcode 16 if available
+        script: |
+          set -e
+          ls -d /Applications/Xcode*.app || true
+          FOUND=""
+          for pat in '/Applications/Xcode_16.4.app' '/Applications/Xcode-16.4.app' '/Applications/Xcode_16*.app' '/Applications/Xcode-16*.app'; do
+            for d in $pat; do
+              if [ -d "$d" ]; then FOUND="$d"; break; fi
+            done
+            if [ -n "$FOUND" ]; then break; fi
+          done
+          if [ -n "$FOUND" ]; then
+            echo "Selecting $FOUND"
+            sudo xcode-select -s "$FOUND"
+          fi
+          xcodebuild -version
+
+      - name: Stamp 1.0, stage 1.5 identity and generate project (same as 1.5 build.yml)
+        script: |
+          set -euo pipefail
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0" src/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 1" src/App/Info.plist
+          python3 tools/stage_identity.py src
+          (cd src && python3 Tools/generate_project.py)
+
+      - name: Build unsigned Release payload (arm64, same flags as 1.5)
+        script: |
+          set -o pipefail
+          cd src
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=1 \
+            -derivedDataPath build/source 2>&1 | tee build.log
+
+      - name: Verify metadata and package Panda-1.0.ipa
+        script: |
+          set -euo pipefail
+          APP="src/build/source/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -d "$APP"
+          SHORT=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist" | tr -d '[:space:]')
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Info.plist" | tr -d '[:space:]')
+          NAME=$(/usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$APP/Info.plist")
+          BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          echo "Built: name=$NAME version=$SHORT ($BUILD) bundle=$BID"
+          test "$SHORT" = "1.0"
+          test "$BUILD" = "1"
+          test "$NAME" = "Panda"
+          test "$BID" = "com.hanlinzhou.SameDeviceCarPlayPoC"
+          ls -la "$APP" | head -30
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out && zip -qry -9 ../Panda-1.0.ipa Payload
+          cd ..
+          ls -lh Panda-1.0.ipa
+    artifacts:
+      - Panda-1.0.ipa
+      - src/build.log
