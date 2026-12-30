@@ -49,8 +49,8 @@
 	<string>CarWithin 仅使用定位权限读取当前 Wi-Fi 名称，不会收集位置坐标。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CarWithin 需要使用麦克风，将 Siri 和通话语音传回 iPhone。</string>
-	<key>NSSupportsLiveActivities</key>
-	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>选择图片用作 CarPlay 壁纸。</string>
 	<key>TDSWiFiNameDetection</key>
 	<string>$(TDS_WIFI_NAME_DETECTION)</string>
 	<key>UIApplicationSceneManifest</key>

@@ -1,44 +1,248 @@
+import AVFoundation
+import CoreImage
 import Foundation
+import UIKit
 import VideoToolbox
 
-/// Keeps encoding and the instrument's TCP frame requests off the CarPlay receive queue.
-final class PandaOutput {
-    private let queue = DispatchQueue(label: "CarWithin.panda", qos: .userInitiated)
-    private var session: Session?
-    deinit { stop() }
+/// Siri / 系统导航会把音频会话接管走：编码器被系统收掉（-12903）、音频路由抖动、
+/// CarPlay 源头停帧能拖 40 秒才被拆会话。这里一发现音频被接管就先自己降档
+/// （10 fps / 800 kbps），把编码余量让出来，尽量别被整条掐断。
+final class MediaPressureGuard {
+    static let shared = MediaPressureGuard()
+    private let lock = NSLock()
+    private var until: Double = 0
+    private var fps: Int = 0
+    private var observers: [NSObjectProtocol] = []
+    private var onLog: ((String) -> Void)?
 
-    func start(localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-               frameRate: PandaFrameRate = .fps25,
-               bitrateOverride: Int? = nil, encodeProfile: PandaEncodeProfile = .baseline,
-               sourceSize: InstrumentFrameSize? = nil,
-               phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
-               onLog: @escaping (String) -> Void, onInput: ((PandaInputEvent) -> Void)? = nil,
-               requestKeyframe: @escaping () -> Void) {
-        stop()
-        // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
-        // 手动档直接采用用户选的 Mbit/s；上限跟手动档一样停在 8 Mbit/s。
-        let automatic = min(8_000_000, Int((Double(frameRate.bitrate) * profile.bitrateScale).rounded()))
-        let bitrate = bitrateOverride ?? automatic
-        let level: CFString = encodeProfile == .main
-            ? kVTProfileLevel_H264_Main_AutoLevel
-            : kVTProfileLevel_H264_Baseline_AutoLevel
-        let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
-                           profile: profile, frameRate: frameRate,
-                           sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
-                           prioritizeQuality: profile.prioritizesEncodingQuality,
-                           profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           onState: onState, onLog: onLog, onInput: onInput,
-                           requestKeyframe: requestKeyframe)
-        session = next
-        queue.async { next.start() }
+    func start(log: ((String) -> Void)? = nil) {
+        if let log { onLog = log }
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
+                // 只有「分类变化」才代表 Siri/导航真正接管了音频；
+                // 车机蓝牙 A2DP 上下线也会发路由变化，那种不能降画质（否则画面忽糊忽清）。
+                guard reason == .categoryChange else { return }
+                self?.hold(30, fps: 12, reason: "音频被系统接管（Siri/导航）")
+            },
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+                self?.hold(60, fps: 10, reason: "音频被系统打断")
+            }
+        ]
     }
 
+    var isUnderPressure: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime < until
+    }
+
+    /// 保护期该按多少帧送（0 表示不在保护期）。导航接管 12 fps，音频被整个打断 10 fps。
+    var pressureFPS: Int {
+        lock.lock(); defer { lock.unlock() }
+        switch ProcessInfo.processInfo.thermalState {
+        case .critical: return 15
+        case .serious: return 20
+        default: break
+        }
+        return ProcessInfo.processInfo.systemUptime < until ? fps : 0
+    }
+
+    func hold(_ seconds: Double, fps newFPS: Int, reason: String) {
+        lock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let already = now < until
+        // 已经在保护期里就取更保守的那档（导航播报中途被完全打断 → 掉到 10 fps）。
+        let effective = already ? min(fps, newFPS) : newFPS
+        fps = effective
+        until = max(until, now + seconds)
+        lock.unlock()
+        guard !already else { return }
+        onLog?("检测到\(reason)：先降到 \(effective) fps / 800 kbps 保画面，稍后自动回升")
+    }
+}
+
+/// 熊猫仪表（HUName 形如 CFMOTO-xxxxxx）的输出规格。
+/// 仪表原生像素：5 寸 800×386，6.2 寸 1024×515；H.264 4:2:0 要求偶数，
+/// 1024×515 按 1024×516 编码，协议里回给仪表的就是实际编码尺寸。
+struct PandaProfile: Equatable {
+    let width: Int
+    let height: Int
+    let fps: Int
+    let bitrate: Int
+    let label: String
+
+    static let fiveInch = PandaProfile(width: 800, height: 386, fps: 30, bitrate: 3_500_000, label: "熊猫 5 寸")
+    static let sixInch = PandaProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")
+
+    var encodeWidth: Int { width - width % 2 }
+    var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
+    var title: String { "\(width)×\(height)" }
+
+    /// 仪表在 PXC 媒体配置里报的尺寸按 16 对齐（800×386 → 800×384，1024×515 → 1024×512）。
+    var pxcWidth: Int { width & ~0xF }
+    var pxcHeight: Int { height & ~0xF }
+}
+
+/// 投屏链路统一接口：车机回连 PXC 模式（PxcConnection）。
+/// PandaOutput 只认这个接口，切链路不动上面的取帧/编码/推流逻辑。
+protocol PandaCastLink: AnyObject {
+    var onTouch: ((Int, Double, Double, Bool) -> Void)? { get set }
+    var onInput: ((PandaInputEvent) -> Void)? { get set }
+    var onVideoLost: (() -> Void)? { get set }
+    var needsHardRestart: Bool { get }
+    /// 真倒车刚回来（45 秒内）：这时候断链不再重试，直接整段重建 CarPlay。
+    var recentlyReturnedFromReverse: Bool { get }
+    /// 倒车回来车机一直不拉帧：画面卡住，直接整段重建 CarPlay。
+    var stalledAfterReverseReturn: Bool { get }
+    var mediaSize: PxcConnection.MediaSize { get }
+    /// 车机是否已经认过身份并回过采集配置（握手真的成功了，只是可选通道没来）。
+    var isHandshakeComplete: Bool { get }
+    func start(watchdog: TimeInterval) throws
+    func close()
+    func checkHealth() throws
+    func isReversing() -> Bool
+    func hasVideoChannel() -> Bool
+    func isPushMode() -> Bool
+    func takeForceKeyframe() -> Bool
+    func waitForH264Request() throws
+    @discardableResult func sendH264(_ data: Data, dropIfBusy: Bool) throws -> Bool
+}
+
+/// 熊猫仪表投屏输出：把 CarPlay 的 H.264 解回像素，缩放成仪表尺寸重新编码，
+/// 再按仪表逐帧请求（PXC 协议，10920/10921/10922）送过去。
+/// 握手、身份、SN 校验、媒体配置全部由 PxcConnection 负责。
+final class PandaOutput {
+    private let queue: DispatchQueue
+    private var session: Session?
+
+    // 自动重连：车机会在 4 秒左右主动拆会话，拆了立刻重新拉起来，用户侧只看到一次很短的停顿。
+    private var wantsRun = false
+    private var restartScheduled = false
+    private var savedLocal = ""
+    private var savedTargets: [String] = ["192.168.0.1"]
+    private var savedPhone: TailingPhoneInfo?
+    private var savedProfile: PandaProfile = .sixInch
+    private var savedState: ((String) -> Void)?
+    private var savedLog: ((String) -> Void)?
+    private var savedTouch: ((Int, Double, Double, Bool) -> Void)?
+    private var savedInput: ((PandaInputEvent) -> Void)?
+    private var savedKeyframe: (() -> Void)?
+    private var savedStallRestart: ((String) -> Void)?
+
+    init(name: String = "cfmoto") {
+        queue = DispatchQueue(label: "guodutongxun.\(name)", qos: .userInitiated)
+    }
+
+    deinit { stop() }
+
+    func start(localAddress: String, targetAddresses: [String], phone: TailingPhoneInfo, profile: PandaProfile,
+               onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+               onInput: ((PandaInputEvent) -> Void)? = nil,
+               onCarTouch: ((Int, Double, Double, Bool) -> Void)? = nil,
+               onStallRestart: ((String) -> Void)? = nil,
+               requestKeyframe: @escaping () -> Void) {
+        stop()
+        savedLocal = localAddress
+        savedTargets = targetAddresses
+        savedPhone = phone
+        savedProfile = profile
+        savedState = onState
+        savedLog = onLog
+        savedInput = onInput
+        savedTouch = onCarTouch
+        savedKeyframe = requestKeyframe
+        savedStallRestart = onStallRestart
+        wantsRun = true
+        begin()
+    }
+
+    private func begin() {
+        guard wantsRun, let phone = savedPhone else { return }
+        let next = Session(queue: queue, localAddress: savedLocal, targetAddresses: savedTargets,
+                           phone: phone, profile: savedProfile,
+                           onState: savedState ?? { _ in }, onLog: savedLog ?? { _ in },
+                           onCarTouch: savedTouch,
+                           onInput: savedInput,
+                           onFailure: { [weak self] in
+                               self?.queue.async { [weak self] in
+                                   self?.consecutiveFailures += 1
+                                   self?.scheduleRelaunch()
+                               }
+                           },
+                           onReady: { [weak self] in
+                               self?.queue.async { [weak self] in
+                                   self?.relaunchDelay = 0.3
+                                   self?.consecutiveFailures = 0
+                               }
+                           },
+                           onStallRestart: savedStallRestart,
+                           requestKeyframe: savedKeyframe ?? {})
+        session = next
+        next.start()
+    }
+
+    private var relaunchDelay: TimeInterval = 0.3
+    private var relaunchGeneration = 0
+    /// 连续几次没连上就算「自己救不回来了」——下车回来/倒车之后，车机常常已经换了会话，
+    /// 光重连亿连没用，必须像手动关一次 CarPlay 那样整段重建。
+    private var consecutiveFailures = 0
+    private var lastEscalation = Date.distantPast
+
+    private func scheduleRelaunch() {
+        queue.async { [self] in
+            guard wantsRun else { return }
+            // 只试 1 次重连（约 0.3 秒后再拉一次）：还不成功就按「手动关掉 CarPlay
+            // 再重开」的路子整段重建，不再空耗 3 次。30 秒冷却，避免挪车反复挂挡时不停重启。
+            if consecutiveFailures >= 2, Date().timeIntervalSince(lastEscalation) >= 30, let escalate = savedStallRestart {
+                lastEscalation = Date()
+                consecutiveFailures = 0
+                relaunchDelay = 0.3
+                savedLog?("\(savedProfile.label)重连 1 次失败，自动关掉 CarPlay 再重开（等同手动切换）")
+                DispatchQueue.main.async { escalate("重连 1 次失败，自动关掉再重开 CarPlay") }
+                return
+            }
+            restartScheduled = true
+            let delay = relaunchDelay
+            relaunchDelay = min(relaunchDelay * 2, 3)
+            relaunchGeneration += 1
+            let generation = relaunchGeneration
+            savedLog?("\(savedProfile.label)链路断开，\(String(format: "%.1f", delay)) 秒后自动重连")
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.queue.async { [self] in
+                    restartScheduled = false
+                    guard wantsRun, generation == relaunchGeneration else { return }
+                    // 先把上一轮会话彻底关掉（监听端口要立刻释放），再起新的，否则新会话
+                    // 绑 10922 会撞 EADDRINUSE，一路空转黑屏。
+                    let previous = session
+                    session = nil
+                    previous?.cancel()
+                    previous?.close()
+                    begin()
+                }
+            }
+        }
+    }
+
+    private var loggedHEVC = false
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
-        guard codec == .h264 else { return }
+        guard codec == .h264 else {
+            if !loggedHEVC { loggedHEVC = true; savedLog?("协商出 HEVC，车机链路只支持 H.264，已丢弃并请求重新协商") }
+            savedKeyframe?(); return
+        }
         session?.append(data, keyframe: keyframe)
     }
 
     func stop() {
+        wantsRun = false
+        // 作废掉已经排上的自动重连，别让它在 CarPlay 重建时抢 10920/10921/10922。
+        relaunchGeneration += 1
+        restartScheduled = false
         guard let previous = session else { return }
         session = nil
         previous.cancel()
@@ -47,9 +251,12 @@ final class PandaOutput {
 
     private final class Session: @unchecked Sendable {
         let queue: DispatchQueue
+        let profile: PandaProfile
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
+        let onFailure: () -> Void
+        private let stallRestart: ((String) -> Void)?
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -59,335 +266,301 @@ final class PandaOutput {
         private var decodeError: Error?
         private var encoded: Result<H264EncodedFrame, Error>?
 
-        /// 一条连接跑完整个会话：断链只拆会话、重新握手，不再重建对象。
-        private let connection: TailingConnection
-        /// 环境快照用：本机与车机地址、包名版本、iOS 版本。诊断日志开头打一次，
-        /// 换网、换车、换手机之后能一眼看出这次跑在什么环境里。
+        private var encodeWidth: Int
+        private var encodeHeight: Int
+        /// 已经和车机谈成媒体通道（说明画面真的拉开过）。
+        /// 只有这种「本来好好的、突然断了」才值得整段重启；压根没连上就重启只会空转。
+        private var mediaReady = false
+        /// 车机真正显示的高度（协商结果，这台 1.2 车机是 498）。
+        /// 编码高度会补到 16 的整数倍，多出来的行留在最下面、不在可视区里。
+        private var displayHeight = 0
+        private var encodeFPS: Int
+        private var encodeBitrate: Int
+        private var link: PandaCastLink
         private let localAddress: String
-        private let targetAddress: String
-        private let phoneInfo: TailingPhoneInfo
-        private let frameRate: PandaFrameRate
-        private let sourceSize: InstrumentFrameSize
-        private let bitrate: Int
-        private let prioritizeQuality: Bool
-        private let profileLevel: CFString
-        private let encodeProfileName: String
+        private let targetAddresses: [String]
+        private let touchHook: ((Int, Double, Double, Bool) -> Void)?
+        private let keyframeHook: () -> Void
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
         private var latest: CVPixelBuffer?
-        private let canvas = InstrumentVideoCanvas()
-        private var fresh = false
+        /// 每来一帧新画面就加一，用来区分「车机拉的这一下有没有新内容」。
+        private var latestStamp = 0
+        /// 这帧画面是什么时候从 CarPlay 解出来的，用来算它在我们手里等了多久。
+        private var latestArrival: Double = 0
+        private var decodedAt: Double = 0
+        private var decodedGaps: [Double] = []
+        private var decodedCount = 0
+        // 原来用软件渲染（useSoftwareRenderer）在 30 帧下直接把内存和 CPU 顶满，改成 GPU 渲染。
+        private lazy var compositor = CIContext(options: [.cacheIntermediates: false])
+        private var scalerPool: CVPixelBufferPool?
+        /// 只在第一次适配时打一条「CarPlay 画面尺寸 → 编码尺寸」，用来核对 iOS 16/17 底部溢出。
+        private var loggedFit = false
+        private var scalerPoolKey = ""
         private var lastKeyframe = -Double.infinity
+        /// 正常码率（降档前的值），保护期结束后要能还原
+        private var normalBitrate = 3_500_000
+        private var inPressure = false
+    private var inPressureFPS = 0
+        private var lastSentUptime: Double = 0
+        /// 独立停帧看门狗：主循环会卡在 waitForH264Request（最长 10 秒），
+        /// 靠它才能做到「CarPlay 一停数据就立刻整段重启」。
+        private var stallWatchdog: DispatchSourceTimer?
+        private var stallReported = false
+        /// 最近一次从 CarPlay 收到视频数据的时刻。
+        /// 看门狗必须看这个，不能看「解出来的画面」——后台/锁屏时 VideoToolbox 解码器会被收走
+        /// （-12903），画面解不出来但数据一直在来，按画面判定就会把好链路误杀，反复重启。
+        private var lastDataUptime: Double = 0
         private var lastCodecFailure = -Double.infinity
-        private var counter: UInt32 = 0
-        private var loggedSource = false
-        private var lastReply: Double?
-        private var sentPicture = false
+        /// 后台/编码器被回收时用来保活的最后一帧：新帧编不出来就重发它，车机不会因为拉不到帧拆链路。
+        private var lastGoodFrame: H264EncodedFrame?
+        private var frozenNotice = false
         private var status = ""
-        private var connectedAt = 0.0
+        private let onReady: () -> Void
 
-        init(queue: DispatchQueue, localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
-             frameRate: PandaFrameRate,
-             sourceSize: InstrumentFrameSize, bitrate: Int,
-             prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
-             phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             onInput: ((PandaInputEvent) -> Void)?, requestKeyframe: @escaping () -> Void) {
+        init(queue: DispatchQueue, localAddress: String, targetAddresses: [String], phone: TailingPhoneInfo,
+             profile: PandaProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             onCarTouch: ((Int, Double, Double, Bool) -> Void)?,
+             onInput: ((PandaInputEvent) -> Void)?,
+             onFailure: @escaping () -> Void,
+             onReady: @escaping () -> Void = {},
+             onStallRestart: ((String) -> Void)? = nil,
+             requestKeyframe: @escaping () -> Void) {
+            self.stallRestart = onStallRestart
             self.queue = queue
-            self.frameRate = frameRate
-            self.sourceSize = sourceSize
-            self.bitrate = bitrate
-            self.prioritizeQuality = prioritizeQuality
-            self.profileLevel = profileLevel
-            self.encodeProfileName = encodeProfileName
+            self.profile = profile
+            self.encodeWidth = profile.pxcWidth
+            self.encodeHeight = profile.pxcHeight
+            self.encodeFPS = profile.fps
+            self.encodeBitrate = profile.bitrate
+            self.link = PxcConnection(localIP: localAddress, targets: targetAddresses,
+                                      phone: phone, dashboard: profile.label, log: onLog)
             self.localAddress = localAddress
-            self.targetAddress = targetAddress
-            self.phoneInfo = phone
-            self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
-                profile: profile, phone: phone, onInput: onInput, log: onLog)
+            self.targetAddresses = targetAddresses
+            self.touchHook = onCarTouch
+            self.keyframeHook = requestKeyframe
             self.onState = onState
             self.onLog = onLog
+            self.onFailure = onFailure
+            self.onReady = onReady
             self.requestKeyframe = requestKeyframe
+            self.link.onInput = onInput
+            self.link.onTouch = onInput == nil ? onCarTouch : nil
+            self.link.onVideoLost = requestKeyframe
         }
 
         func start() {
-            report(CWL("正在连接车机…"))
-            onLog(CWL("投屏环境：本机 {1} → 车机 {2}，包名 {3} v{4}，iOS {5}，码率 {6}",
-                [localAddress, targetAddress.isEmpty ? CWL("自动查找") : targetAddress,
-                 phoneInfo.package, String(describing: phoneInfo.versionCode),
-                 phoneInfo.systemVersion, String(format: "%.1f Mbit/s", Double(bitrate) / 1_000_000)]))
+            report("正在连接\(profile.label)仪表…")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                var attempt = 0
-                // 车机明确不在投屏页（0x10600 报了别的页面，或公告口一直回 61）时进入「等车机」模式：
-                // 敲门间隔从 1 秒起翻倍、上限 2 秒，不做 50 ms 连敲。上限压在 2 秒是因为
-                // 车机不会主动回拨，只有被我们敲一次才会回连——敲太慢就等于让用户多点一次屏才回来。
-                // 行车日志 11:53:44 那次：车机报 multimedia_btmusic 之后我们在 4 分钟里敲了 171 次，
-                // 每次它都回 61，而它每次被敲都会开一条 10711 又立刻关，于是永远握不成手。
-                var waitingForCar = false
-                var waitBackoff: TimeInterval = 0
-                // 车机只敲 10711、始终不给 10922 的连续轮数。这种状态 App 内部一切正常
-                // （CarPlay 收到了、帧也在解码），但车机屏永远黑——12:26 那段就是这样，
-                // 用户只看到「点了启动没反应」。攒够几轮就在界面上明说，别再让它无声重试。
-                var blindRounds = 0
-                var warnedBlind = false
-                // 切页之后的第一次敲门提前到 0.3 秒。13:02 那段 5 个来回全是同一个形状：
-                // 「等车机回来：2.0 秒后再敲一次」→ 敲完 0.19~0.2 秒车机就回连 10922。
-                // 也就是说那 2 秒里它早就准备好了，是我们自己在门口站着不敲。
-                // 但只在 3 秒内的第一次切页快敲：车机会连发三四条 0x10600，条条快敲就是风暴。
-                var fastKnock = false
-                var fastKnockAt: TimeInterval = 0
-                // 上一次因「车机切页」作废本轮的时刻。间隔沿用 1.5 的「1 秒内只收工一次」——
-                // 1.5 那段 610 秒在线 95.1% 的日志就是按 1 秒节流跑出来的，不用更保守。
-                var lastCarLeftAbortAt: TimeInterval = 0
-                // 等车机回来的计时起点：超过 3 秒它还不回 10922，就拆监听逼它重新握手
-                // （详见下面 waitingForCar 分支里的说明）。
-                var waitingSince: TimeInterval = 0
-                var waitingCarIsFresh = false
-                var waitedOnce = false
-                var warnedWait = false
-                while active {
-                    let connectedBefore = connectedAt
+                do {
                     do {
-                        try runOnce()
-                        break
+                        // 回连模式：手机监听 10920/10921/10922，等车机连回来（1.2 / 1.6 硬件走这条）。
+                        // 12 秒还没等到车机，就说明这台车机不走回连，换成主动连车机的兼容模式。
+                        try link.start(watchdog: 12)
                     } catch {
-                        guard active else { break }
-                        // 长时间正常投屏后再断开，把退避重置，回连仍然从 0.5 秒起步。
-                        // connectedAt 初值 0 表示从没连上过，此时不能清零，否则退避永远停在“第 1 次”。
-                        // 成功投屏超过 2 秒就算一轮正常会话：用户切主页的间隔实测都在 2 秒以上，
-                        // 原来要 20 秒才清零，导致每轮都从"第 3 次"起算、固定等满 2 秒才开始监听。
-                        // 只有「本轮真的连上了」才允许重置：之前只看 connectedAt 的绝对值，
-                        // 一轮根本没连上（地址失效、bind 49）也会被当成正常会话结束，
-                        // 于是 attempt 永远回到 1、退避永远 50 ms，日志里刷出 1750 次"第 1 次重连"。
-                        // 连上并稳定超过 2 秒才算车机真的回来了：「等车机」模式结束、退避归零，
-                        // 下一轮从 50 ms 起步。只连上几百毫秒又走的不算——那正是车子在
-                        // 自己页面被别人敲出来的假连接，复位它会让 1 秒的等待永远长不大。
-                        if connectedAt > connectedBefore,
-                           ProcessInfo.processInfo.systemUptime - connectedAt > 2 {
-                            attempt = 0
-                            waitingForCar = false
-                            waitBackoff = 0
-                            blindRounds = 0
-                            warnedBlind = false
-                        }
-                        // 车机回主页、退出投屏页、再点回来都会拆掉 10922/10711/10710 这几条 TCP。
-                        // 这种断开不等于用户停止投屏：保持监听、退避重连，车机回来后画面自动恢复。
-                        attempt += 1
-                        // 断链到重连的间隔、以及这条错误属于哪个出口（10930/绑定/读超时），
-                        // 一起记下来。以前只有一句话，分不清是公告口被拒还是真断链。
-                        let alive: String
-                        if connectedAt > 0 {
-                            alive = String(format: CWL("，上次连接维持 %.1f 秒"), ProcessInfo.processInfo.systemUptime - connectedAt)
-                        } else { alive = "" }
-                        var carLeft = connection.leftProjectionPage
-                        if case .carLeftPage? = error as? TailingError { carLeft = true }
-                        // 「握手等不到车机」也当作车机没准备好：10922/10710 迟迟不回连，
-                        // 说明它这会儿根本不在投屏流程里，不是链路断了。这种情况以前也按
-                        // 快速退避连敲，等于每 6 秒去敲一次门，车机每被敲一次就开一条 10711 又关掉。
-                        var carNotReady = false
-                        if case .timeout(let what)? = error as? TailingError,
-                           what.contains("10710") || what.contains("10922") { carNotReady = true }
-                        // 公告口 10930 被车机拒（61）不是断链：车机正忙着切页，
-                        // 下一轮打招呼它就接了（08:23:38.58 被拒，0.36 秒后 10922 就回来了）。
-                        // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
-                        var announcementBusy = false
-                        // 这一轮敲门要额外等的时间（连续作废时的间隔补偿）。
-                        var carLeftSpacing: TimeInterval = 0
-                        if case .system(let what, let code)? = error as? TailingError,
-                           code == 61, what.contains("10930") { announcementBusy = true }
-                        if carLeft {
-                            // 车机用 0x10600 明确说了「我切走了」。这一轮按它自己的节奏结束，
-                            // 但不能再「立刻重建握手 + 50 ms 连敲」：它在自己页面上根本不接公告口，
-                            // 敲得越勤，它越会反复开 10711 又立刻关（11:53:44 那次 4 分钟 171 次）。
-                            attempt = 1
-                            waitingForCar = true
-                            waitingCarIsFresh = false
-                            waitedOnce = false
-                            // 车机刚切页：3 秒内的第一次给它快敲一次（见 fastKnock 的说明）。
-                            let nowPage = ProcessInfo.processInfo.systemUptime
-                            // 上一轮刚因切页作废过，就先把不足 1 秒的那段等完；隔得够远就照旧 0.3 秒快敲，
-                            // 正常切页回来（车机 0.2 秒就回连）的速度不受影响。
-                            if lastCarLeftAbortAt > 0 {
-                                carLeftSpacing = max(0, 1 - (nowPage - lastCarLeftAbortAt))
-                            }
-                            lastCarLeftAbortAt = nowPage
-                            // 1.18：只有「半截会话」（10710 从没连上）才在剪断的同时拆监听。
-                            // 三次死态（12:19 卡 94 秒 / 12:31 卡 60 秒 / 12:39 卡 60 秒）100% 是半截；
-                            // 完整会话被剪 7 次，车机 0.32~0.54 秒就重拨，那条路不许碰。
-                            // 1.5 的 close() 是「剪 + 拆」一起做（servers.forEach { $0.close() }），
-                            // 所以它又快又不锁；1.13/1.15 只剪不拆 → 车机无限连 10711、不重拨 10922。
-                            if connection.neverHadVideo, connection.dropListeners() {
-                                // 空窗至少 0.6 秒：车机每 200 ms 敲一次 10711，1.5 只空 50~300 ms
-                                // 会漏过去（它那两次 8.6 秒就是这么来的）。0.6 秒保证至少吃 2~3 次拒绝。
-                                carLeftSpacing = max(carLeftSpacing, 0.6)
-                            }
-                            if nowPage - fastKnockAt > 3 {
-                                fastKnockAt = nowPage
-                                fastKnock = true
-                            }
-                            onLog(CWL("车机切走投屏页，按「等它回来」处理，不抢连接{1}", [alive]))
-                            // 这句只在车机真的报了「离开投屏页」时才说，
-                            // 否则界面会跟着 61 重试一遍遍闪同一句话。
-                            report(CWL("车机已离开投屏页面，正在保活等待其返回…"))
-                        } else if carNotReady {
-                            // 车机没回连：不进界面提示（它可能只是短暂忙），只记诊断、
-                            // 按「等它回来」的慢节奏重试，避免把它敲成探测风暴。
-                            attempt = 1
-                            waitingForCar = true
-                            onLog(CWL("车机没在限时内回连（{1}），按「等它回来」处理{2}",
-                                      [String(describing: error.localizedDescription), alive]))
-                            // 连着几轮连 10922 都拿不到：车机侧会话大概率已经卡死
-                            // （它只会敲 10711、一个字节不发）。这种情况重启 App 没用，
-                            // 只有车机重启或热点重连能清——直接告诉用户，别让他干等。
-                            // 判据是「这一轮没连上过」：以前用 connectedAt == 0，只有 App
-                            // 冷启动那一段算得进去，投屏正常之后被卡死（12:23 那段）反而不提示。
-                            if connectedAt == connectedBefore {
-                                blindRounds += 1
-                                if blindRounds >= 4, !warnedBlind {
-                                    warnedBlind = true
-                                    report(CWL("车机一直只敲媒体口、没开控制口，请在车机上重启一次或断开热点重连"))
-                                }
-                            }
-                        } else if announcementBusy {
-                            // 公告口 61 = 车机不在投屏页/还没准备好，不是断链。
-                            // 记成链路中断会把日志读成「又断了一次」，也把退避越推越长。
-                            attempt = 1
-                            waitingForCar = true
-                            onLog(CWL("车机暂时拒了公告口 10930（61），等它准备好再敲{1}", [alive]))
+                        guard active else { return }
+                        // 车机已经认过身份、回过采集配置，就说明握手是成功的，只是 10920/开流
+                        // 这种可选步骤没来。这时候绝不能把链路关掉去试兼容模式——那等于自己把
+                        // 唯一能用的一条拆了，现象就是「刚连上就断」。
+                        if link.isHandshakeComplete {
+                            onLog("\(profile.label)等可选通道超时，但握手已完成：继续用现有链路（不切兼容模式）")
                         } else {
-                            // 真的断了（RST / 读超时 / 绑定失败）：退出「等车机」模式，回到快速退避。
-                            waitingForCar = false
-                            waitBackoff = 0
-                            fastKnock = false
-                            onLog(CWL("车机链路中断：{1}，第 {2} 次重连{3}", [String(describing: error.localizedDescription), String(describing: attempt), alive]))
+                            onLog("\(profile.label)车机没有回连（\(error.localizedDescription)），切成手机主动连车机的兼容模式（1.4 硬件）")
+                            let currentInput = self.link.onInput
+                            link.close()
+                            let compat = EcpLink(targets: targetAddresses, dashboard: profile.label, log: onLog)
+                            compat.onInput = currentInput
+                            compat.onTouch = currentInput == nil ? touchHook : nil
+                            compat.onVideoLost = keyframeHook
+                            self.link = compat
+                            try compat.start()
                         }
-                        // 先要一个新 IDR：重连成功后第一帧就是关键帧，避免黑屏等 1 秒。
-                        requestKeyframe()
-                        // 只拆会话 socket，10922/10711/10710 的监听一直绑着再握手。
-                        // 以前每轮都 close() 重建，端口会出现 50~60 ms 空窗，车机正好撞上就吃
-                        // ECONNREFUSED、自己退避 2 秒再来，回连因此固定卡在 2~3 秒。
-                        connection.prepareForRetry()
-                        connection.useCachedAddressIfAllowed()
-                        // 正常断链：50→300 ms 快速重试，避免正常的车机抖动被拖成秒级。
-                        // 车机明确不在投屏页：第一次 0.3 秒就敲（它 0.2 秒内就回连），
-                        // 之后固定 0.5 秒一次。1.13 这里是 1 秒起翻倍、上限 2 秒，再叠上
-                        // carLeftSpacing 的 1 秒下限，等于把「车机 0.2 秒就回连」拖成最多 3 秒
-                        // 才发现（12:19 那份死态日志里一轮比一轮晚）。0.5 秒仍慢于它的回连节拍，
-                        // 不算连敲；accept() 的零字节探测本来就不判链路故障。
-                        var backoff: TimeInterval
-                        if waitingForCar {
-                            if fastKnock {
-                                fastKnock = false
-                                waitBackoff = 0
-                                backoff = 0.3
-                            } else {
-                                waitBackoff = 0.5
-                                backoff = 0.5
-                            }
-                            // 1.5 的「1 秒内只收工一次」：连续作废时把不足 1 秒的那段等完，
-                            // 否则会在车机上连拆会话（12:23 那次 4 秒拆 3 次，10922 两分钟没再开）。
-                            if carLeftSpacing > 0 { backoff = max(backoff, carLeftSpacing) }
-                            // 1.15：敲到第 6 次（约 3 秒）它还不回 10922，说明它半截会话被剪断后
-                            // 只会在 10711 上无限重连（12:19 406 次 / 12:31 281 次，都 0 次 10922，
-                            // 卡 60~94 秒）。这时拆掉监听，让它吃一次 ECONNREFUSED 才肯重新从
-                            // 10922 开始——1.5 收工时本来就把监听一起关了，所以它从来不锁。
-                            let nowWait = ProcessInfo.processInfo.systemUptime
-                            if !waitingCarIsFresh { waitingCarIsFresh = true; waitingSince = nowWait }
-                            let waited = nowWait - waitingSince
-                            // 阶梯兜底：3 秒再拆一次（1 秒空窗），8 秒再拆一次（2 秒空窗）。
-                            // 空窗越长，车机越没有机会在 10711 上「保持会话还活着」的错觉。
-                            if waited > 8 {
-                                waitingSince = nowWait
-                                if connection.dropListeners() { backoff = 2.0 }
-                            } else if waited > 3, !waitedOnce {
-                                waitedOnce = true
-                                if connection.dropListeners() { backoff = 1.0 }
-                            }
-                            // 20 秒还没回来，就是车机侧卡住了，别再假装能自动修。
-                            if waited > 20, !warnedWait {
-                                warnedWait = true
-                                report(CWL("车机侧卡住了：请在车机上点一次亿连，或重启车机"))
-                            }
-                        } else {
-                            waitBackoff = 0
-                            waitingCarIsFresh = false
-                            waitedOnce = false
-                            warnedWait = false
-                            backoff = min(0.05 * Double(attempt), 0.3)
-                        }
-                        if waitingForCar {
-                            onLog(String(format: CWL("等车机回来：%.1f 秒后再敲一次"), backoff))
-                        } else {
-                            onLog(String(format: CWL("退避 %.0f ms 后重新握手"), backoff * 1000))
-                        }
-                        Thread.sleep(forTimeInterval: backoff)
                     }
-                }
-                connection.close()
-                queue.async { [self] in close() }
-            }
-        }
-
-        // 一次完整的“连接 + 推流”尝试；抛错交给 start() 的保活循环重连。
-        private func runOnce() throws {
-            let size = try connection.start()
-            guard active else { return }
-            connectedAt = ProcessInfo.processInfo.systemUptime
-            report("车机已连接 · \(size)，等待 CarPlay 画面…")
-            if active {
-                onLog("车机使用兼容转码，CarPlay 源画面 \(sourceSize)，车机输出 \(size)")
-                var first = true
-                var nextFrame = ProcessInfo.processInfo.systemUptime
-                while active {
-                    var shouldStop = false
-                    try autoreleasepool {
-                        try connection.checkHealth()
-                        let ready = queue.sync { latest != nil }
-                        if !ready { Thread.sleep(forTimeInterval: 0.05); return }
-                        let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
-                        if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return }
-                        try connection.waitForH264Request()
-                        // 车机让屏（倒车/切屏）回来后的第一帧必须重编成关键帧，
-                        // 否则它拿到的是一串参考了已丢弃帧的 P 帧，画面会花甚至不出。
-                        if connection.takeScreenResumed() { first = true }
-                        nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
-                        guard active else { shouldStop = true; return }
-                        let result = queue.sync { () -> H264EncodedFrame? in
-                            guard active, let image = latest else { return nil }
-                            return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                    guard active else { return }
+                    onReady()
+                    // 车机把整幅编码画面（512 行）都铺进它的可视区。所以只有一个办法能「整屏铺满
+                    // 又不出补丁带」：编码高度按 16 补齐（500→512），并且把画面整幅拉满 512 行，
+                    // 每一行都是真实像素——不再留 12 行补边，也不再拿最后一行去延展（那就是「修补带」）。
+                    // 代价是纵向被拉伸 2.4%，肉眼基本看不出。
+                    let size = link.mediaSize
+                    encodeWidth = Self.even(size.width)
+                    encodeHeight = Self.padded16(size.height)
+                    displayHeight = encodeHeight
+                    encodeFPS = min(max(15, size.fps), 30)
+                    // 清晰度优先：原来按 0.09 bit/pixel 算出来只有 1.5 Mbps（1024×498@30 约 0.098
+                    // bit/像素），静态够用，一滑动整屏都在动就会严重糊一下。现在给到 0.22 bit/pixel，
+                    // 下限 3.5 Mbps，上限仍取 profile 码率（车机自己报过 4 Mbps，吃得下）。
+                    let budget = Int(Double(encodeWidth * encodeHeight) * Double(encodeFPS) * 0.22)
+                    encodeBitrate = min(profile.bitrate, max(3_500_000, budget))
+                    normalBitrate = encodeBitrate
+                    mediaReady = true
+                    startStallWatchdog()
+                    onLog("\(profile.label)自适应画面：编码 \(encodeWidth)×\(encodeHeight)@\(encodeFPS) 码率 \(encodeBitrate / 1000) kbps（车机协商 \(size.width)×\(size.height)@\(size.fps)，整幅铺满 \(encodeHeight) 行，无补边）")
+                    report("仪表已连接，等待 CarPlay 画面…")
+                    var first = true
+                    // 177 试过「没有新帧就空答」，车机直接黑屏：它每次拉帧收到空就停解码。
+                    // 所以这里保留一拉一帧，改为把每段的耗时打出来，先定位时间花在哪。
+                    var encodeTimes: [Double] = []
+                    var ageTimes: [Double] = []
+                    var sendTimes: [Double] = []
+                    var sentCount = 0
+                    while active {
+                        try link.checkHealth()
+                        // 一被系统接管音频（Siri、导航播报）就先把画质降下来：等编码器被收干
+                        // （-12903）就来不及了，那时只能眼睁睁看着它卡 40 秒再断。
+                        let pressureFPS = MediaPressureGuard.shared.pressureFPS
+                        let pressure = pressureFPS > 0
+                        if pressure != inPressure || (pressure && pressureFPS != inPressureFPS) {
+                            let switched = pressure && inPressure && pressureFPS != inPressureFPS
+                            inPressure = pressure
+                            inPressureFPS = pressureFPS
+                            lock.withLock {
+                                encoder = nil
+                                lastKeyframe = -Double.infinity
+                            }
+                            encodeBitrate = pressure ? min(normalBitrate, 800_000) : normalBitrate
+                            if switched {
+                                onLog("\(profile.label)保护档调整：\(encodeWidth)×\(encodeHeight)@\(pressureFPS) 码率 \(encodeBitrate / 1000) kbps")
+                            }
+                            onLog(pressure
+                                ? "\(profile.label)进入低画质保护：\(encodeWidth)×\(encodeHeight)@\(pressureFPS) 码率 \(encodeBitrate / 1000) kbps（Siri 说完自动回升）"
+                                : "\(profile.label)低画质保护结束：回到 \(encodeWidth)×\(encodeHeight)@\(encodeFPS) 码率 \(encodeBitrate / 1000) kbps")
                         }
+                        // 保护期按档位帧率送帧（导航 12 fps / 被打断 10 fps），编码器压力小得多，就不容易被系统掐掉。
+                        if pressure, ProcessInfo.processInfo.systemUptime - lastSentUptime < 1.0 / Double(max(pressureFPS, 1)) - 0.002 {
+                            Thread.sleep(forTimeInterval: 0.02)
+                            continue
+                        }
+                        // 倒车回来车机一直不拉帧（画面卡在后视/自己的界面）：推帧没用，抛错交给上层整段重开。
+                        if link.stalledAfterReverseReturn, !link.isReversing() {
+                            throw TailingError.timeout("倒车回来车机一直不拉帧")
+                        }
+                        // 倒车/切走期间车机不拉帧：不要继续编码，也不要因为写失败把链路判死。
+                        if link.isReversing() {
+                            Thread.sleep(forTimeInterval: 0.1)
+                            continue
+                        }
+                        // 车机把 10920 关了（切回主页/离开投屏页）时先别编码，等它回连，
+                        // 这样不会因为写帧失败把整条链路拆掉、重握手黑屏。
+                        if !link.hasVideoChannel() {
+                            Thread.sleep(forTimeInterval: 0.1)
+                            continue
+                        }
+                        let arrival = queue.sync { latest == nil ? nil : latestArrival }
+                        guard let arrival else { Thread.sleep(forTimeInterval: 0.05); continue }
+                        let forceKey = link.takeForceKeyframe()
+                        // 纯请求驱动：车机拉一帧才发一帧，不再自己按 1/fps 卡时间戳。
+                        do {
+                            try link.waitForH264Request()
+                        } catch TailingError.timeout {
+                            // 车机切回自己的页面、暂时不拉帧，不是故障：保持心跳等它回来，
+                            // 不拆链路、不重连，否则就是用户看到的「过一会卡住、然后断连」。
+                            continue
+                        }
+                        if !link.hasVideoChannel() { continue }
+                        // 主动推帧模式：车机不拉 114 了，我们按 30 帧自己往前推。
+                        let pushing = link.isPushMode()
+                        if pushing { Thread.sleep(forTimeInterval: 0.033) }
+                        guard active else { break }
+                        let encodeStarted = ProcessInfo.processInfo.systemUptime
+                        let result = queue.sync { () -> H264EncodedFrame? in
+                            autoreleasepool {
+                                guard active, let image = latest else { return nil }
+                                return encode(image, at: ProcessInfo.processInfo.systemUptime,
+                                              forceKeyframe: first || forceKey)
+                            }
+                        }
+                        let encodeMs = (ProcessInfo.processInfo.systemUptime - encodeStarted) * 1000
+                        // 这一帧从 CarPlay 解出来到现在过了多久，就是它在我们手里积压的时间。
+                        let ageMs = (ProcessInfo.processInfo.systemUptime - arrival) * 1000
                         guard let result else {
-                            // Preserve the pending pull request until an encodable frame is available.
+                            // 仪表已经拉帧，这里保留请求，等一帧可编码画面用关键帧补上。
                             var recovered: H264EncodedFrame?
-                            for _ in 0..<20 where active && recovered == nil {
+                            for _ in 0..<20 where active && recovered == nil && link.hasVideoChannel() {
                                 Thread.sleep(forTimeInterval: 0.05)
                                 recovered = queue.sync {
-                                    guard let image = latest else { return nil }
-                                    return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                    autoreleasepool {
+                                        guard let image = latest else { return nil }
+                                        return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                    }
                                 }
                             }
-                            guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
-                            try connection.sendH264(recovered.data)
+                            if recovered == nil, let frozen = lock.withLock({ lastGoodFrame }) {
+                                // 回到桌面/后台时 VideoToolbox 会被系统收走（-12903），编不出新帧。
+                                // 这时继续重发最后一帧：画面冻结，但车机拉得到帧，不会拆 10920/10921 链路。
+                                if !frozenNotice {
+                                    onLog("\(profile.label)后台编不出新帧，改为重发上一帧保持投屏（画面暂时冻结）")
+                                    frozenNotice = true
+                                }
+                                try link.sendH264(frozen.data, dropIfBusy: link.isPushMode())
+                                lastSentUptime = ProcessInfo.processInfo.systemUptime
+                                first = false
+                                continue
+                            }
+                            guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                            try link.sendH264(recovered.data, dropIfBusy: link.isPushMode())
                             first = false
-                            reportFrameSent(size: size)
-                            return
+                            report("正在投屏 · \(profile.title) · H.264")
+                            continue
                         }
-                        try connection.sendH264(result.data)
+                        try link.sendH264(result.data, dropIfBusy: link.isPushMode())
+                        lastSentUptime = ProcessInfo.processInfo.systemUptime
+                        sentCount += 1
+                        encodeTimes.append(encodeMs)
+                        ageTimes.append(ageMs)
+                        sendTimes.append((ProcessInfo.processInfo.systemUptime - encodeStarted) * 1000)
+                        if sentCount % 60 == 0 {
+                            let e = encodeTimes.sorted(); let t = sendTimes.sorted(); let a = ageTimes.sorted()
+                            onLog("\(profile.label)送帧耗时：编码 \(Int(e[e.count / 2].rounded()))ms（最大 \(Int((e.last ?? 0).rounded()))ms）· 拉帧到发出 \(Int(t[t.count / 2].rounded()))ms（最大 \(Int((t.last ?? 0).rounded()))ms）· 帧积压 \(Int(a[a.count / 2].rounded()))ms（最大 \(Int((a.last ?? 0).rounded()))ms）")
+                            encodeTimes.removeAll(); sendTimes.removeAll(); ageTimes.removeAll()
+                        }
                         first = false
-                        reportFrameSent(size: size)
+                        report("正在投屏 · \(profile.title) · H.264")
                     }
-                    if shouldStop { break }
+                } catch {
+                    if active {
+                        onLog("\(profile.label)输出失败：\(error.localizedDescription)")
+                        report("\(profile.label)连接失败：\(error.localizedDescription)")
+                        // 画面断联（倒车、切屏、车机拆链路）一律不再自己重连一次：
+                        // 实测重连亿连基本是 10922 一接上就被车机关掉，白耗十几秒还是黑屏。
+                        // 直接交给上层「关掉 CarPlay 再打开」，把画面整段重新拉起来。
+                        let reverseRelated = link.needsHardRestart || link.recentlyReturnedFromReverse
+                            || link.stalledAfterReverseReturn || link.isReversing()
+                        let reason = reverseRelated
+                            ? "倒车后断画面（\(error.localizedDescription)），不重试，直接重启"
+                            : "画面断联（\(error.localizedDescription)），不重试，直接重启"
+                        onLog("\(profile.label)\(reason)")
+                        if mediaReady, let stallRestart {
+                            DispatchQueue.main.async { stallRestart(reason) }
+                        } else {
+                            onFailure()
+                        }
+                    }
                 }
+                link.close()
+                queue.async { [self] in close() }
             }
         }
 
         private var active: Bool { lock.withLock { !cancelled } }
 
-        func cancel() {
-            lock.withLock { cancelled = true }
-            connection.close()
+        /// 向上补到 16 的整数倍（H.264 整宏块），只补不满 3% 的那点零头；差值大就原样返回。
+        /// H.264 4:2:0 只要宽高是偶数。
+        static func even(_ value: Int) -> Int {
+            guard value > 0 else { return value }
+            return value - value % 2
         }
+
+        /// 高度按 16 补齐（500→512）：补齐后整幅拉满，每行都是真实像素，不留补边带。
+        static func padded16(_ value: Int) -> Int {
+            guard value > 0 else { return value }
+            let pad = (16 - value % 16) % 16
+            return value + pad
+        }
+
+        func cancel() { lock.withLock { cancelled = true }; link.close() }
 
         func append(_ data: Data, keyframe: Bool) {
             let (accepted, needsKeyframe) = lock.withLock {
@@ -404,135 +577,192 @@ final class PandaOutput {
             }
             if needsKeyframe { requestKeyframe() }
             guard accepted else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.withLock { lastDataUptime = now }
             queue.async { [self] in
-                defer { lock.withLock { queued -= 1 } }
-                guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
-                decode(data, keyframe: keyframe)
+                autoreleasepool {
+                    defer { lock.withLock { queued -= 1 } }
+                    guard lock.withLock({ !cancelled && acceptingFrames }) else { return }
+                    decode(data, keyframe: keyframe)
+                }
             }
         }
 
         private func decode(_ data: Data, keyframe: Bool) {
-            autoreleasepool {
-                do {
-                    var picture: [Data] = []
-                    for unit in try AnnexB.units(in: data) {
-                        if VideoCodec.h264.parameterSet(unit) != nil {
-                            if parameters.absorb(unit) { waitingForIDR = true }
-                        } else { picture.append(unit) }
+            do {
+                var picture: [Data] = []
+                for unit in try AnnexB.units(in: data) {
+                    if VideoCodec.h264.parameterSet(unit) != nil {
+                        if parameters.absorb(unit) { waitingForIDR = true }
+                    } else { picture.append(unit) }
+                }
+                if waitingForIDR {
+                    guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
+                    guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
+                        requestKeyframe()
+                        return
                     }
-                    if waitingForIDR {
-                        // Throttle rebuilds while VideoToolbox is unavailable during a lock transition.
-                        guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
-                        guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
-                            requestKeyframe()
-                            return
-                        }
-                        decoder?.invalidate()
-                        decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
-                            output: { [weak self] image in
-                                guard let self else { return }
-                                self.lock.withLock { self.decoded = image }
-                            }, failure: { [weak self] error in
-                                guard let self else { return }
-                                self.lock.withLock { self.decodeError = error }
-                            })
-                        waitingForIDR = false
-                    }
-                    guard let decoder, !picture.isEmpty else { return }
-                    try decoder.decode(AnnexB.lengthPrefixed(picture),
-                        presentationTimeMicroseconds: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000), isKeyframe: keyframe)
-                    decoder.waitForFrames()
-                    let (image, error) = lock.withLock {
-                        defer { decoded = nil; decodeError = nil }
-                        return (decoded, decodeError)
-                    }
-                    if let error { throw error }
-                    if let image { latest = image; fresh = true }
-                } catch {
                     decoder?.invalidate()
-                    decoder = nil
-                    lock.withLock { decoded = nil; decodeError = nil }
-                    waitingForIDR = true
-                    logCodecFailure(CWL("解码"), error)
-                    requestKeyframe()
-                }
-            }
-        }
-
-        private func encode(_ image: CVPixelBuffer, size: InstrumentFrameSize, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
-            autoreleasepool {
-                do {
-                    if !loggedSource {
-                        loggedSource = true
-                        let source = InstrumentFrameSize(width: CVPixelBufferGetWidth(image),
-                                                         height: CVPixelBufferGetHeight(image))
-                        onLog("车机源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
-                    }
-                    if encoder == nil {
-                        guard now - lastCodecFailure >= 0.5 else { return nil }
-                        encoder = try H264Encoder(width: size.width, height: size.height,
-                                                  fps: frameRate.rawValue, bitrate: bitrate,
-                                                  prioritizeQuality: prioritizeQuality,
-                                                  profileLevel: profileLevel) { [weak self] result in
+                    decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
+                        output: { [weak self] image in
                             guard let self else { return }
-                            self.lock.withLock { self.encoded = result }
-                        }
-                        lastKeyframe = -.infinity
+                            self.lock.withLock { self.decoded = image }
+                        }, failure: { [weak self] error in
+                            guard let self else { return }
+                            self.lock.withLock { self.decodeError = error }
+                        })
+                    waitingForIDR = false
+                }
+                guard let decoder, !picture.isEmpty else { return }
+                try decoder.decode(AnnexB.lengthPrefixed(picture),
+                    presentationTimeMicroseconds: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000), isKeyframe: keyframe)
+                decoder.waitForFrames()
+                let (image, error) = lock.withLock {
+                    defer { decoded = nil; decodeError = nil }
+                    return (decoded, decodeError)
+                }
+                if let error { throw error }
+                if let image {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    latest = image; latestStamp &+= 1; latestArrival = now
+                    // CarPlay 画面自己的到达节奏：中位/最大间隔能区分「源头就抖」还是「我们送得慢」。
+                    if decodedAt > 0 { decodedGaps.append((now - decodedAt) * 1000) }
+                    decodedAt = now
+                    decodedCount += 1
+                    if decodedCount % 30 == 0, !decodedGaps.isEmpty {
+                        let g = decodedGaps.sorted()
+                        onLog("\(profile.label)CarPlay 画面到达：间隔 \(Int(g[g.count / 2].rounded()))ms（最大 \(Int((g.last ?? 0).rounded()))ms）")
+                        decodedGaps.removeAll()
                     }
-                    guard let encoder else { return nil }
-                    try encoder.encode(try fittedImage(image, to: size), presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
-                                       forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
-                    encoder.complete()
-                    let result = lock.withLock {
-                        defer { encoded = nil }
-                        return encoded
+                }
+            } catch {
+                decoder?.invalidate()
+                decoder = nil
+                lock.withLock { decoded = nil; decodeError = nil }
+                waitingForIDR = true
+                logCodecFailure("解码", error)
+                requestKeyframe()
+            }
+        }
+
+        private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+            do {
+                if encoder == nil {
+                    guard now - lastCodecFailure >= 0.5 else { return nil }
+                    encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
+                                              fps: encodeFPS, bitrate: encodeBitrate) { [weak self] result in
+                        guard let self else { return }
+                        self.lock.withLock { self.encoded = result }
                     }
-                    let frame = try result?.get()
-                    if frame?.isKeyframe == true { lastKeyframe = now }
-                    return frame
-                } catch H264EncoderError.frameDropped {
-                    return nil
-                } catch {
-                    encoder?.invalidate()
-                    encoder = nil
                     lastKeyframe = -.infinity
-                    lock.withLock { encoded = nil }
-                    logCodecFailure(CWL("编码"), error)
-                    return nil
                 }
+                guard let encoder else { return nil }
+                let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
+                try encoder.encode(try fittedImage(image), presentationTime: stamp,
+                                   forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
+                encoder.complete()
+                let result = lock.withLock {
+                    defer { encoded = nil }
+                    return encoded
+                }
+                let frame = try result?.get()
+                if let frame {
+                    if frame.isKeyframe { lastKeyframe = now }
+                    lastGoodFrame = frame
+                    frozenNotice = false
+                }
+                return frame
+            } catch H264EncoderError.frameDropped {
+                return nil
+            } catch {
+                encoder?.invalidate()
+                encoder = nil
+                lastKeyframe = -.infinity
+                lock.withLock { encoded = nil }
+                logCodecFailure("编码", error)
+                return nil
             }
         }
 
-        private func fittedImage(_ image: CVPixelBuffer, to size: InstrumentFrameSize) throws -> CVPixelBuffer {
-            try canvas.fittedImage(image, width: size.width, height: size.height)
+        /// 复用一块缩放用缓冲：原来每帧都新建 2MB 的 IOSurface，30 帧下来就是每秒 60MB 的分配，
+        /// 内存峰值被顶到几 GB，App 直接被系统当内存超限杀掉（日志里连停止原因都没有）。
+        private func pooledScaledBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+            let key = "\(width)x\(height)"
+            if scalerPool == nil || scalerPoolKey != key {
+                let attributes: [CFString: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey: width,
+                    kCVPixelBufferHeightKey: height,
+                    kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                    kCVPixelBufferMetalCompatibilityKey: true,
+                    kCVPixelBufferPoolMinimumBufferCountKey: 3
+                ]
+                var pool: CVPixelBufferPool?
+                let made = CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+                guard made == kCVReturnSuccess, let pool else {
+                    throw ConfigurationError("无法创建\(profile.label)画面缓冲池（\(made)）")
+                }
+                scalerPool = pool
+                scalerPoolKey = key
+            }
+            var buffer: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, scalerPool!, &buffer)
+            guard status == kCVReturnSuccess, let buffer else {
+                throw ConfigurationError("无法从缓冲池取\(profile.label)画面（\(status)）")
+            }
+            return buffer
         }
 
-        private func reportFrameSent(size: InstrumentFrameSize) {
-            let now = ProcessInfo.processInfo.systemUptime
-            if !sentPicture {
-                sentPicture = true
-                let actual = String(format: "%.1f", Double(bitrate) / 1_000_000)
-                onLog("车机首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
+        private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
+            let width = encodeWidth, height = encodeHeight
+            if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+            let buffer = try pooledScaledBuffer(width: width, height: height)
+            let source = CIImage(cvPixelBuffer: image)
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            // 车机按像素 1:1 显示，只露出协商尺寸那么多行（这台 1.2 车机是 1024×498）。
+            // 之前把画面整幅拉满 512 行，超出 498 的那 14 行被车机裁掉，
+            // 于是 CarPlay 底部那一截界面就跑到屏幕外面去了（用户说的「下面超出画面」）。
+            //
+            // 现在的做法：画面只在 498 行里排版，然后顶到第 0 行；编码多出来的十几行留在最下面，
+            // 用最后一行像素延展填满——它们在车机可视区之外，看不到，也不会把内容挤出去。
+            // 横向铺满编码宽度（最多 1% 的拉伸，肉眼看不出来），避免右侧出现缝。
+            let shownHeight = displayHeight > 0 ? min(displayHeight, height) : height
+            let sx = CGFloat(width) / source.extent.width
+            let sy = CGFloat(shownHeight) / source.extent.height
+            let gapY = height - shownHeight
+            if !loggedFit {
+                loggedFit = true
+                onLog("画面适配：CarPlay 送来 \(Int(source.extent.width))×\(Int(source.extent.height))，"
+                      + "编码 \(width)×\(height)，可视 \(shownHeight) 行，纵向缩放 \(String(format: "%.3f", sy))")
             }
-            if let started = lastReply {
-                counter &+= 1
-                let duration = now - started
-                if duration >= 5 {
-                    let rate = Double(counter) / duration
-                    onLog(String(format: "车机实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
-                                 rate, frameRate.rawValue, duration, counter))
-                    counter = 0
-                    lastReply = now
+            if abs(sx - sy) <= 0.035 {
+                let scaled = source.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                var canvas = scaled.transformed(by: CGAffineTransform(translationX: 0,
+                                                                     y: CGFloat(gapY)))
+                if gapY > 0, scaled.extent.height >= 1 {
+                    // 取缩放后图像的底边一行（CI 坐标原点在左下），纵向拉伸填满下方填充区。
+                    let filler = scaled
+                        .cropped(to: CGRect(x: 0, y: 0, width: scaled.extent.width, height: 1))
+                        .transformed(by: CGAffineTransform(scaleX: 1, y: CGFloat(gapY)))
+                    canvas = canvas.composited(over: filler)
                 }
-            } else {
-                lastReply = now
+                compositor.render(canvas.cropped(to: bounds), to: buffer, bounds: bounds,
+                                  colorSpace: CGColorSpaceCreateDeviceRGB())
+                return buffer
             }
-            report("正在投屏 · \(size) · H.264 · 目标 \(frameRate.rawValue) FPS")
+            let scale = min(sx, sy)
+            let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let positioned = scaled.transformed(by: CGAffineTransform(
+                translationX: (CGFloat(width) - scaled.extent.width) / 2,
+                y: (CGFloat(height) - scaled.extent.height) / 2))
+            compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
+                              to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return buffer
         }
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
             let now = ProcessInfo.processInfo.systemUptime
-            if now - lastCodecFailure > 4 { onLog(CWL("车机{1}恢复：{2}", [String(describing: stage), String(describing: error.localizedDescription)])) }
+            if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
             lastCodecFailure = now
         }
 
@@ -545,22 +775,61 @@ final class PandaOutput {
             }
         }
 
-        private func fail(_ error: Error) {
-            let message = CWL("车机输出失败：{1}", [String(describing: error.localizedDescription)])
-            onLog(message)
-            report(message)
-            close()
+        /// 停帧看门狗：CarPlay 6 秒（后台 8 秒）没有送来任何画面数据才判定这条流死了，
+        /// 立刻通知上层「关掉 CarPlay 再打开」，不再等主循环从 10 秒拉帧等待里醒过来。
+        private func startStallWatchdog() {
+            stopStallWatchdog()
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now() + 1, repeating: 0.5)
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                guard self.mediaReady, self.active else { return }
+                // 车机在倒车/切屏时会自己停拉帧，这时候画面本来就不动，不能算断。
+                if self.link.isReversing() { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let (arrival, data) = self.lock.withLock { (self.latestArrival, self.lastDataUptime) }
+                let last = max(data, arrival)
+                // Siri / 导航接管期间源头停帧十几秒是正常的（导航播报、Siri 在等结果），
+                // 这时候重启等于自己把整条会话掐了，而且锁屏时新会话根本起不来。
+                // 这期间把阈值放到 60 秒，冻结帧照旧重发，链路不断就行。平时 6 秒（后台 8 秒）。
+                let limit: TimeInterval = MediaPressureGuard.shared.isUnderPressure
+                    ? 60.0
+                    : (UIApplication.shared.applicationState == .active ? 6.0 : 8.0)
+                guard last > 0, now - last > limit else { return }
+                let stalled = self.lock.withLock { () -> Bool in
+                    if self.stallReported { return false }
+                    self.stallReported = true
+                    self.cancelled = true
+                    return true
+                }
+                guard stalled else { return }
+                let seconds = Int(now - last)
+                self.onLog("\(self.profile.label)CarPlay 已经 \(seconds) 秒没送来任何画面数据：不再硬撑，直接重启 CarPlay")
+                self.link.close()
+                if let stallRestart = self.stallRestart {
+                    DispatchQueue.main.async { stallRestart("CarPlay \(seconds) 秒没有新画面") }
+                } else {
+                    DispatchQueue.main.async { self.onFailure() }
+                }
+            }
+            timer.resume()
+            stallWatchdog = timer
+        }
+
+        private func stopStallWatchdog() {
+            stallWatchdog?.cancel()
+            stallWatchdog = nil
         }
 
         func close() {
+            stopStallWatchdog()
             lock.withLock { acceptingFrames = false }
-            connection.close()
+            link.close()
             decoder?.invalidate()
             decoder = nil
             encoder?.invalidate()
             encoder = nil
             latest = nil
-            canvas.reset()
         }
     }
 }

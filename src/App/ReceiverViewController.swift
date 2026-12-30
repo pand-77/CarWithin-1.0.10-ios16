@@ -1,5 +1,4 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
-import ActivityKit
 #endif
 import UIKit
 import SwiftUI
@@ -31,6 +30,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var canDetectWiFiName: Bool { (Bundle.main.object(forInfoDictionaryKey: "TDSWiFiNameDetection") as? String) == "YES" }
     /// The settings sheet while it is shown.
     private weak var settingsNavigation: UINavigationController?
+    /// 第 4、5 段持久化键：声音默认车机蓝牙；declareAudio 默认关（跟上游熊猫主路径一致）。
+    private static let pandaSoundOutputKey = "panda.soundOutput"
+    private static let pandaDeclareAudioKey = "panda.declareAudio"
     private let transportProbeButton = UIButton(type: .system)
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var networkStartupTask: Task<Void, Never>?
@@ -172,16 +174,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private enum ProjectionCommand { case start, stop }
     private var pendingProjectionCommand: ProjectionCommand?
     #if os(iOS) && !targetEnvironment(macCatalyst)
-    private var projectionActivity: (any Sendable)?
-    private var projectionActivityTask: Task<Void, Never>?
-    private var projectionLastPhase: String?
-    private var projectionLastBattery: [String] = []
-    private var projectionLastShowsBattery = false
-    private var projectionLastBatteryAt: Date?
-    private var projectionBatteryWork: DispatchWorkItem?
     #endif
-    private var projectionPhase: String?
-    private let projectionActivityEnabledKey = "projectionActivityEnabled"
     func handleProjectionURL(_ url: URL) {
         guard url.scheme?.lowercased() == "carwithin",
               url.path.isEmpty, url.query == nil, url.fragment == nil,
@@ -206,93 +199,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             modeChanged()
             lastToggleAt = 0   // 命令入口不是双击，别被人工防抖吞掉
             toggleReceiver()
-            if !running, !waitingForNetwork { endProjectionActivity() }
         case .stop:
             pendingRestartReason = nil
             stop()
         }
     }
 
-    private func updateProjectionActivity(_ phase: String, force: Bool = false) {
-        projectionPhase = phase
-        refreshProjectionActivity(force: force)
-    }
 
-    private func refreshProjectionActivity(force: Bool = false) {
-        guard UserDefaults.standard.object(forKey: projectionActivityEnabledKey) as? Bool ?? true else { return }
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard #available(iOS 16.2, *) else { return }
-        let showsBattery = false
-        guard let phase = projectionPhase ?? (showsBattery ? "battery" : nil),
-              let newPhase = ProjectionActivity.Phase(rawValue: phase) else {
-            if projectionLastPhase != nil { endProjectionActivity(clearPhase: false) }
-            return
-        }
-        if let previous = projectionLastPhase, (previous == "battery") != (phase == "battery") {
-            endProjectionActivity(clearPhase: false)
-        }
-        let battery: [String] = []
-        let now = Date()
-        if !force, projectionLastPhase == phase, !battery.isEmpty, let last = projectionLastBatteryAt,
-           now.timeIntervalSince(last) < 5 {
-            if projectionBatteryWork == nil {
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    self.projectionBatteryWork = nil
-                    self.refreshProjectionActivity()
-                }
-                projectionBatteryWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5 - now.timeIntervalSince(last), execute: work)
-            }
-            return
-        }
-        if !force, projectionLastPhase == phase, battery.isEmpty, projectionLastBattery.isEmpty,
-           projectionLastShowsBattery == showsBattery { return }
-        projectionBatteryWork?.cancel()
-        projectionBatteryWork = nil
-        projectionLastBattery = battery
-        projectionLastShowsBattery = showsBattery
-        projectionLastBatteryAt = battery.isEmpty ? nil : now
-        let state = ProjectionActivity.ContentState(phase: newPhase, battery: battery, showsBattery: showsBattery)
-        let content = ActivityContent(state: state, staleDate: battery.isEmpty ? nil : now.addingTimeInterval(15))
-        if let activity = projectionActivity as? Activity<ProjectionActivity> {
-            projectionLastPhase = phase
-            projectionActivityTask?.cancel()
-            projectionActivityTask = Task {
-                guard !Task.isCancelled else { return }
-                await activity.update(content)
-            }
-        } else if UIApplication.shared.applicationState == .active, ActivityAuthorizationInfo().areActivitiesEnabled {
-            let attributes = ProjectionActivity(output: HeadUnitOutput.pandaMini.title, startedAt: .now)
-            do {
-                projectionActivity = try Activity.request(attributes: attributes, content: content)
-                projectionLastPhase = phase
-            } catch {
-                log("CarWithin Live Activity: " + error.localizedDescription)
-                projectionLastPhase = phase
-            }
-        }
-        #endif
-    }
 
-    private func endProjectionActivity(clearPhase: Bool = true) {
-        if clearPhase { projectionPhase = nil }
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        projectionLastPhase = nil
-        projectionLastBattery = []
-        projectionLastShowsBattery = false
-        projectionLastBatteryAt = nil
-        projectionBatteryWork?.cancel()
-        projectionBatteryWork = nil
-        projectionActivityTask?.cancel()
-        projectionActivityTask = nil
-        if #available(iOS 16.2, *), let activity = projectionActivity as? Activity<ProjectionActivity> {
-            projectionActivity = nil
-            Task { await activity.end(nil, dismissalPolicy: .immediate) }
-        }
-        #endif
-        if clearPhase { refreshProjectionActivity() }
-    }
+
+
+
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -333,7 +250,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationItem.largeTitleDisplayMode = .always
         navigationController?.navigationBar.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 19, weight: .semibold)]
-        view.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = UIColor(red: 0.88, green: 0.94, blue: 1.0, alpha: 1)
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
@@ -414,7 +331,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroStack.axis = .vertical; heroStack.spacing = 10
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
-        heroStack.backgroundColor = .secondarySystemGroupedBackground
+        heroStack.backgroundColor = UIColor.white.withAlphaComponent(0.55)
+        let pandaHero = UIImageView(image: UIImage(named: "PandaHero"))
+        pandaHero.contentMode = .scaleAspectFill; pandaHero.clipsToBounds = true
+        pandaHero.layer.cornerRadius = 20; pandaHero.layer.cornerCurve = .continuous
+        pandaHero.heightAnchor.constraint(equalToConstant: 150).isActive = true
+        heroStack.insertArrangedSubview(pandaHero, at: 0)
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
         heroStack.layer.shadowColor = UIColor.black.cgColor
         heroStack.layer.shadowOpacity = 0.06
@@ -450,21 +372,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.removeFromSuperview()
         capLabel.text = CWL("等待启动 · 自动查找车机 IP")
         capLabel.font = .systemFont(ofSize: 12.5); capLabel.textColor = .secondaryLabel; capLabel.textAlignment = .center
-        // 首屏常驻版本号：以前只在「关于」卡里能看，装完包没法一眼确认跑的是哪一版。
-        // 取自 Info.plist 的 CFBundleShortVersionString + CFBundleVersion（CI 按提交数自增）。
-        let homeVersion = UILabel()
-        let versionInfo = Bundle.main.infoDictionary ?? [:]
-        let shortVersion = versionInfo["CFBundleShortVersionString"] as? String ?? "-"
-        let buildVersion = versionInfo["CFBundleVersion"] as? String ?? "-"
-        homeVersion.text = "v\(shortVersion)（\(buildVersion)）"
-        homeVersion.font = .systemFont(ofSize: 11.5)
-        homeVersion.textColor = .tertiaryLabel
-        homeVersion.textAlignment = .center
-        homeVersion.adjustsFontForContentSizeCategory = true
-        homeVersion.isAccessibilityElement = true
-        homeVersion.accessibilityLabel = CWL("当前版本")
-        homeVersion.accessibilityValue = homeVersion.text
-        let launch = UIStackView(arrangedSubviews: [startButton, capLabel, homeVersion])
+        let launch = UIStackView(arrangedSubviews: [startButton, capLabel])
         launchStack = launch
         launch.axis = .vertical; launch.spacing = 10
         stack.insertArrangedSubview(launch, at: 1)
@@ -498,7 +406,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.settingsNavigation?.pushViewController(self.logPage(), animated: true)
         }, for: .touchUpInside)
 
-        let bottomBar = UIStackView(arrangedSubviews: [soundButton, UIView(), logButton])
+        var wallpaperConfig = UIButton.Configuration.gray()
+        wallpaperConfig.title = CWL("壁纸"); wallpaperConfig.cornerStyle = .capsule
+        let wallpaperButton = UIButton(configuration: wallpaperConfig)
+        wallpaperButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.revealSettings()
+            self.settingsNavigation?.pushViewController(WallpaperViewController(), animated: true)
+        }, for: .touchUpInside)
+        let bottomBar = UIStackView(arrangedSubviews: [soundButton, UIView(), wallpaperButton, logButton])
         bottomBar.axis = .horizontal; bottomBar.alignment = .center; bottomBar.spacing = 8
         bottomBar.isLayoutMarginsRelativeArrangement = true
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
@@ -1347,26 +1263,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let requiresWiFiCredentials = needsNetworkDetails
         guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
-            stopVehicleProjection()
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
             revealSettings(wifi: true); return
         }
         let password = !requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? "")
         guard let identity else { return }
         guard let address = localCarPlayAddress else {
-            let waitingForVehicle = beginVehicleProjection()
-            waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
+            waitForLocalNetwork(waitingForVehicle: false)
             return
         }
+        // 第 4、5 段（上游 PandaCarPlay 声音方案）：默认声音走车机蓝牙 A2DP（prefersCarBluetooth=true），
+        // declareAudio 默认 false（跟上游熊猫主路径与 1.5 一样 audioEnabled:false）。开关打开时宣告音频并静默丢弃音频包，
+        // 不建 AVAudioEngine、不改 AVAudioSession 路由，声音仍走系统原生输出。
+        let soundChoice = UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) ?? "carBluetooth"
+        CarPlayAudio.prefersCarBluetooth = (soundChoice == "carBluetooth")
+        let declaresAudio = UserDefaults.standard.bool(forKey: Self.pandaDeclareAudioKey)
+        CarPlayAudio.silentPlayback = declaresAudio
+        log("声音输出=\(soundChoice == "carBluetooth" ? "车机蓝牙 A2DP" : "由 iPhone 输出")，熊猫宣告音频=\(declaresAudio ? "是（静默丢弃音频包）" : "否")")
         var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: false,
+            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: declaresAudio,
             deviceID: ReceiverConfiguration.persistentDeviceID())
         if !restartingAutomatically {
             autoRestarts = 0; lightLevel = 0
         }
         configureDisplay(&config)
         do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
-            stopVehicleProjection()
             log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
             revealSettings(); statusLabel.text = error.localizedDescription; return
         }
@@ -1374,7 +1295,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                   codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
         refreshMetricValues()
         updateVideoAspect()
-        guard saveSettings(config) else { stopVehicleProjection(); return }
+        guard saveSettings(config) else { return }
         sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
         // Activate while foregrounded, before the virtual CarPlay route is selected.
         // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
@@ -1382,7 +1303,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         view.endEditing(true)
         running = true; setEditing(false); applyLayoutMode(animated: true)
         statusLabel.text = CWL("正在启动本机 CarPlay…")
-        updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
         UIApplication.shared.isIdleTimerDisabled = true
         let startupID = UUID()
         localStartupID = startupID
@@ -1390,9 +1310,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onProjectionVideoReady = { [weak self] in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-            self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
-            self.updateProjectionActivity("video")
+            self.restartTimestamps = []; self.receiverFailureRestarts = 0; self.autoRestarts = 0; PandaPictureInPicture.shared.noteVideoReady(surface: self.videoSurface); self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
         }
+        receiver.onStallRestart = { [weak self] reason in self?.restartCarPlay(reason: reason) }
         receiver.onListening = { [weak self] port in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
@@ -1402,14 +1322,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.sameDevice.start(configuration: live, identity: identity)
         }
         receiver.start(configuration: config, identity: identity)
-        beginVehicleProjection()
         watchStartupAddress(address)
         return
     }
 
-    private func beginVehicleProjection() -> Bool { false }
 
-    private func stopVehicleProjection() {}
 
     private var localCarPlayAddress: String? {
         return ReceiverConfiguration.wifiIPv4Address()
@@ -1419,7 +1336,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func waitForLocalNetwork(waitingForVehicle: Bool) {
-        updateProjectionActivity("connecting")
         waitingForNetwork = true
         setEditing(false)
         applyLayoutMode()
@@ -1442,7 +1358,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.lastToggleAt = 0
                     self.toggleReceiver()
                     self.restartingAutomatically = false
-                    if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
                     return
                 }
                 candidate = address
@@ -1490,9 +1405,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.stop()
                 return
             }
-            guard self.receiverFailureRestarts < 3 else {
-                self.log(CWL("接收器连续中断 3 次，停止投屏等用户处理"))
-                self.stop()
+            guard self.restartWindowAllows() else {
+                self.log(CWL("接收器中断过于频繁，稍后再自动恢复"))
                 return
             }
             self.receiverFailureRestarts += 1
@@ -1501,10 +1415,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
-                      preservingProjectionActivity: Bool = false) {
-        if !preservingProjectionActivity { endProjectionActivity() }
-        if !keepVehicleNavigation { stopVehicleProjection() }
+    private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false) {
+        // 一键全断：先禁重连，再有序拆解，最后状态验证文案。
+        if !preservingBackgroundAudio {
+            userStopped = true
+            statusLabel.text = CWL("正在断开…")
+            PandaPictureInPicture.shared.stop()
+        }
         localStartupID = nil
         receiver.onProjectionVideoReady = nil
         networkStartupTask?.cancel()
@@ -1531,7 +1448,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sameDevice.stop()
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
-        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
+        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : (preservingBackgroundAudio ? CWL("已停止") : CWL("已完全断开"))
         log(CWL("CarPlay 接收已停止"))
         if !preservingBackgroundAudio { releaseCarPlayAudioRoute() }
     }
@@ -1590,7 +1507,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func becameActive() {
         refreshNetworkAddresses()
-        refreshProjectionActivity()
         runPendingProjectionCommand()
         receiver.setLocalVideoEnabled(true)
         if running { UIApplication.shared.isIdleTimerDisabled = true }
@@ -1603,18 +1519,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     // MARK: Follow the head unit
 
+    private var restartTimestamps: [Date] = []
+    private func restartWindowAllows() -> Bool { let now = Date(); restartTimestamps = restartTimestamps.filter { now.timeIntervalSince($0) < 600 }; guard restartTimestamps.count < 6 else { return false }; restartTimestamps.append(now); return true }
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
         guard running, !userStopped else { return }
         if forPerformance {
-            guard autoRestarts < 2 else { return }
+            guard restartWindowAllows() else { log(CWL("自动重启过于频繁，稍后再试")); return }
             autoRestarts += 1
         }
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let level = lightLevel, count = autoRestarts
         let keepVehicleNavigation = false
-        updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: keepVehicleNavigation, preservingBackgroundAudio: preservingBackgroundAudio,
-             preservingProjectionActivity: true)
+             )
         let restartID = UUID()
         localStartupID = restartID
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
@@ -1625,7 +1542,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.lastToggleAt = 0
             self.toggleReceiver()
             self.restartingAutomatically = false
-            if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
         }
     }
 
@@ -1653,6 +1569,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
+        PandaPictureInPicture.shared.stopForForeground()
         refreshNetworkAddresses()
         guard running else {
             if !waitingForNetwork { modeChanged() }
@@ -1672,6 +1589,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         guard running else { return }
+        PandaPictureInPicture.shared.startForBackground()
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
@@ -1869,6 +1787,9 @@ extension ReceiverViewController {
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
             // 输出固定为熊猫 MINI：页面只留地址与画面档位，不再提供输出选择器。
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: {
+                UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) == "phone" ? CWL("由 iPhone 输出") : CWL("车机蓝牙")
+            }) { [unowned self] in self.soundPage() })
             return [
                 SettingsSection(CWL("连接与输出"), connection),
                 SettingsSection("CarPlay", [
@@ -1884,6 +1805,68 @@ extension ReceiverViewController {
                 ])
             ]
         }
+    }
+
+    // MARK: 声音（第 5 段上游 PandaCarPlay 声音方案；入口放设置页、首页不动）
+
+    private func soundPage() -> SettingsPageController {
+        page(CWL("声音")) { [unowned self] in
+            let currentSound = UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) ?? "carBluetooth"
+            let choices: [(key: String, title: String, note: String, icon: String)] = [
+                ("carBluetooth", CWL("车机蓝牙"), CWL("声音经蓝牙（A2DP）送到车机音响。第一次用请先在系统「设置 → 蓝牙」配对好车机。"), "car.fill"),
+                ("phone", CWL("由 iPhone 输出"), CWL("声音留在 iPhone（扬声器或耳机），不走车机蓝牙。"), "iphone")
+            ]
+            let outputRows = choices.map { choice in
+                var row = SettingsRow.action(choice.title, icon: (choice.icon, .systemOrange)) { [unowned self] in
+                    guard !self.running else {
+                        self.alert(CWL("请先停止 CarPlay"), CWL("停止后即可修改声音输出。"))
+                        return
+                    }
+                    UserDefaults.standard.set(choice.key, forKey: Self.pandaSoundOutputKey)
+                    self.log("声音输出设置为：" + choice.title)
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.subtitle = { choice.note }
+                row.checked = { currentSound == choice.key }
+                return row
+            }
+            let declareToggle = UISwitch()
+            declareToggle.isOn = UserDefaults.standard.bool(forKey: Self.pandaDeclareAudioKey)
+            declareToggle.addTarget(self, action: #selector(pandaDeclareAudioToggleChanged(_:)), for: .valueChanged)
+            return [
+                SettingsSection(CWL("声音输出"), footer: CWL("画面走 PXC 链路，声音默认经蓝牙 A2DP 到车机音响。运行中如需切换请先停止投屏。"), outputRows),
+                SettingsSection(CWL("声音设备与自检"), footer: CWL("点「声音设备与测试音」打开上游声音面板：点右侧图标可直接选已配对的车机蓝牙；面板里的「声音测试」会播放 10 秒 440Hz 提示音，用来确认投屏时车机蓝牙通路有没有声音。"), [
+                    .action(CWL("声音设备与测试音"), icon: ("headphones", .systemOrange)) { [unowned self] in
+                        self.presentAudioRoutePanel()
+                    },
+                    .info(CWL("当前声音路由"), audioRouteDescription)
+                ]),
+                SettingsSection(CWL("熊猫兼容"), footer: CWL("默认关闭（跟新包熊猫主路径和 1.5 一致：不宣告音频、声音交给系统路由）。开启后 /info 会宣告音频能力，同时 CarPlayAudio 静默丢弃解码后的音频包、不启动播放器、不改系统音频路由，用于排查 iOS 16 不宣告音频时只发不带 streams 的 SETUP、卡在初始化的情况。下次启动 CarPlay 生效。"), [
+                    .control(CWL("宣告音频能力（兼容开关）"), icon: ("speaker.wave.2", .systemBlue), declareToggle)
+                ])
+            ]
+        }
+    }
+
+    private func presentAudioRoutePanel() {
+        let panel = AudioRoutePanel()
+        panel.onLog = { [weak self] text in self?.log(text) }
+        panel.onTestTone = { [weak self] in
+            AudioTone.shared.onLog = { [weak self] text in self?.log(text) }
+            AudioTone.shared.start()
+        }
+        let nav = UINavigationController(rootViewController: panel)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        (settingsNavigation ?? self).present(nav, animated: true)
+    }
+
+    @objc private func pandaDeclareAudioToggleChanged(_ sender: UISwitch) {
+        UserDefaults.standard.set(sender.isOn, forKey: Self.pandaDeclareAudioKey)
+        log("宣告音频能力开关已" + (sender.isOn ? "打开（下次启动 CarPlay 生效）" : "关闭（下次启动 CarPlay 生效）"))
     }
 
     // MARK: CarPlay 画面
