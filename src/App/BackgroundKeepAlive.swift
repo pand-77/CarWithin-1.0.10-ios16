@@ -8,7 +8,7 @@ import AVFoundation
 /// window on screen (iOS never lets an app hide it), so the only background life left is looping
 /// silent audio under the `audio` background mode.
 ///
-/// 这条命很脆：画中画收尾、CarPlay 音频流结束、来电或别的 App 抢音频，都会把共享 session
+/// 这条命很脆：其它 App 抢音频、CarPlay 音频流结束、来电或别的 App 抢音频，都会把共享 session
 /// 改走或直接 deactivate，此时 `play()` 一律返回 false，App 十秒后就被挂起。所以恢复不能只
 /// 再 play 一次，必须先把 session 抢回来（重设 category + setActive + 重建 player），并且
 /// 失败后按 0.5/1/2 秒连试三次，不能躺在失败态里等下一次两秒轮询。
@@ -45,7 +45,7 @@ final class BackgroundKeepAlive {
     @discardableResult
     func start() -> Bool {
         // 已经在跑时再次调用（例如锁屏前的 willResignActive）当作一次主动抢回：
-        // 这时共享 session 往往刚被画中画或其它 App 动过，等两秒轮询太慢。
+        // 这时共享 session 往往刚被其它 App 动过，等两秒轮询太慢。
         guard !isRunning else { revive(reason: CWL("进入后台或锁屏")); return true }
         Self.setHolding(true)
         guard play(reason: nil) else { Self.setHolding(false); return false }
@@ -133,7 +133,7 @@ final class BackgroundKeepAlive {
         }
         do {
             if hardReset {
-                // 画中画收尾、CarPlay 音频流结束、来电都会把共享 session 移走或停掉，
+                // 其它 App 抢音频、CarPlay 音频流结束、来电都会把共享 session 移走或停掉，
                 // 只 play() 会一直失败；这里先把 .playback + mixWithOthers 抢回来再重建播放器。
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 try session.setActive(true)

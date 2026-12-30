@@ -130,6 +130,8 @@ public final class ECPTCPClient {
         onClose?(reason)
     }
 
+    deinit { closeConnection(reason: "deinit") }
+
     // MARK: 读线程
 
     private func readLoop() {

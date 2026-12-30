@@ -128,7 +128,7 @@ identity fields, 10921 capture configuration, 10920 frame packaging with an
 notes of zs1211/ns125la-carwith (doc/01-protocol-overview.md,
 doc/04-ns125la-ios-adaptation-guide.md, doc/06-ble-preconnect-and-p2p-architecture.md).
 That repository declares no LICENSE file; no source code was copied into this
-project. App/PxcConnection.swift and App/CfmotoOutput.swift implement the wire
+project. App/PxcConnection.swift and App/PandaOutput.swift implement the wire
 format independently on CarWithin's existing EasyConn/PXC components
 (PxcProfileOptions flags: clientPackage, phoneOS, fingerprint,
 appendsVideoTimestamp, conditionalExtensionFlag, repliesClientInfoAck).

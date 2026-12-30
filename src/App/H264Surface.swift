@@ -80,7 +80,7 @@ final class H264Surface: UIView {
 
     /// Frames were skipped while the app was in the background: start again at a fresh keyframe.
     func resumeAfterBackground(skippedFrames: Bool) {
-        guard format != nil else { return }
+        guard format != nil else { onKeyframeNeeded?(CWL("回到前台等待关键帧")); return }
         if skippedFrames || rendererNeedsRecovery {
             recover(reason: CWL("回到前台"))
         } else if awaitingKeyframe {

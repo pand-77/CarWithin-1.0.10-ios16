@@ -180,9 +180,11 @@ final class CarPlayMediaSession {
                     }
                 } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
             }
-            connection.onClose = { [weak self] _ in
-                self?.videoClosedUptime = ProcessInfo.processInfo.systemUptime
-                self?.video = nil; self?.onLog?(CWL("视频通道已关闭"))
+            connection.onClose = { [weak self, weak connection] _ in
+                // 旧连接迟到通知不能清掉已接受的新连接。
+                guard let self, self.video === connection else { return }
+                self.videoClosedUptime = ProcessInfo.processInfo.systemUptime
+                self.video = nil; self.onLog?(CWL("视频通道已关闭"))
             }
             connection.start()
             self.armFirstVideoRecovery()

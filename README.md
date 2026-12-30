@@ -8,9 +8,8 @@ iPhone 当 CarPlay 显示终端，把画面投到熊猫 MINI 车机（1024×496 
 
 - 启动 CarPlay：iPhone 与车机在同一 Wi-Fi，App 内点「启动 CarPlay」即在本机出画
 - 车机投屏：Panda 协议通道输出到熊猫 MINI，支持反控（触摸 / 方向盘键回传）
-- 保活与重连：切后台用后台保活或画中画维持会话，回前台自动续画
+- 保活与重连：切后台用静音音频保活维持会话（无画中画浮窗），回前台自动续画
 - Wi-Fi 预设：常去网络的名称 / 密码可存，切换网络时不用重填
-- 灵动岛进度（`ProjectionWidget`）
 
 ## iOS 16 收不到画面的原因
 
@@ -37,8 +36,8 @@ TrollStore / ldid 自签最省事；企业签会整份替换 entitlements。
 
 ## 目录
 
-- `src/` — 完整工程源码（App / Sources / ProjectionWidget / Tools）
-- `src/Tools/generate_project.py` — 扫 `App/*.swift`、`Sources/TDSCarKitCore/**`、`ProjectionWidget` 重新生成 `TDSCarKit.xcodeproj`，构建前必跑（增删文件不需要手改工程）
+- `src/` — 完整工程源码（App / Sources / Tools）
+- `src/Tools/generate_project.py` — 扫 `App/*.swift`、`Sources/TDSCarKitCore/**` 重新生成 `TDSCarKit.xcodeproj`，构建前必跑（增删文件不需要手改工程）
 - `.github/workflows/build.yml` — 放身份文件 → 生成工程 → xcodebuild → 出包；失败摘要推到 `ci-log` 分支
 - `tools/stage_identity.py` — 从 `identity/*.b64` 还原 `certificate.p7b`、`leaf.cer`、`private.x963`
 - `identity/*.b64` — 从 1.0.10 安装包提取的 CarPlay 身份文件（base64）
@@ -58,7 +57,7 @@ TrollStore / ldid 自签最省事；企业签会整份替换 entitlements。
 - 触控真多指、坐标按面板尺寸、移动不打日志、快通道；连接手动 IP 保留、并行探测、缓存上次地址。
 - 自愈：重启时间窗限流+成功清零、倒车 stall 重启接通、HEVC 日志、热状态降档（serious 20fps/critical 15fps）。
 - 一键全断：禁重连→关 PiP→撤公告断媒体→摘端点→停保活释放音频→「已完全断开」。
-- 画中画小窗保活：256×124 渲染、最小窗、后台自动启动、前台收回；固定 30fps、画布 1024×496。
+- 画中画已整体移除：退后台/锁屏不启动不展示浮窗，后台只靠静音音频保活，回前台恢复预览；固定 30fps、画布 1024×496。
 - UI：蓝色毛玻璃 + 大熊猫首页。
 ## 上车实测清单
 冷启动首连计时；双指缩放地图；点屏幕四角；倒车切回 10 次；锁屏/后台 30 分钟看 PiP 保活；来电/Siri 后声音；停止后确认 CarPlay/Wi-Fi/声音全断；午后长途 1 小时发热。

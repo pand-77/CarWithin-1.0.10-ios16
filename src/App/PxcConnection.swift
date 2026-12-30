@@ -927,10 +927,6 @@ final class PxcConnection: @unchecked Sendable {
         // 前台给 15 秒（车机自己回来的情况不少），锁屏只给 3 秒——锁屏时用户看不见画面，
         // 干等就是「断了半天不回连」，所以尽早整段重连。
         var stalledNow = false
-        var isForeground = true
-        #if canImport(UIKit)
-        isForeground = UIApplication.shared.applicationState == .active
-        #endif
         // 4113 回来 2 秒不拉帧先重新通知仪表开投屏；再等 3 秒仍不拉帧整段重启。
         // 以前前台等 15 秒且只推帧，画面一直不回来（实测）。
         let stallWindow: TimeInterval = 5
@@ -1206,7 +1202,7 @@ final class PxcConnection: @unchecked Sendable {
         default:
             log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节）→ 回 cmd+1 空",
                        Int(port), Int(request.command), request.payload.count))
-            try socket.write(TailingProtocol.auxiliary(UInt16(request.command + 1), token: request.token, payload: Data()))
+            try socket.write(TailingProtocol.auxiliary(request.command &+ 1, token: request.token, payload: Data()))
         }
     }
 

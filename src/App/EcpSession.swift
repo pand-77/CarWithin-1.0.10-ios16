@@ -188,6 +188,7 @@ public final class ECPSession {
                 self.log("✓ \(port) 通道已连上")
                 completion(client)
             } else {
+                client.closeConnection(reason: "stopped or open failed")
                 self.portsOpen[port] = false
                 self.log("✗ \(port) 连不上")
                 completion(nil)

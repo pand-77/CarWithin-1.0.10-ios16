@@ -17,7 +17,7 @@ enum WiFiPresetStore {
             values = decoded
         }
         if UserDefaults.standard.data(forKey: presetsKey) == nil, let legacy = UserDefaults.standard.string(forKey: "wifiSSID"), !legacy.isEmpty {
-            let channel = UInt8(UserDefaults.standard.object(forKey: "wifiChannel") as? Int ?? 36)
+            let channel = UInt8(clamping: UserDefaults.standard.object(forKey: "wifiChannel") as? Int ?? 36)
             values = [WiFiPreset(ssid: legacy, channel: channel, isOpen: false)]
             persist(values)
             UserDefaults.standard.set(legacy, forKey: selectedKey)

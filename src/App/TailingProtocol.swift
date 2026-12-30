@@ -111,7 +111,11 @@ extension Data {
     }
 
     func uint16LE(_ offset: Int) -> UInt16 {
-        UInt16(self[startIndex + offset]) | UInt16(self[startIndex + offset + 1]) << 8
+        // 车机异常短包不能崩：越界字节按 0 读，调用方靠合理性校验兜底。
+        guard offset >= 0, offset + 1 < count else {
+            return offset >= 0 && offset < count ? UInt16(self[startIndex + offset]) : 0
+        }
+        return UInt16(self[startIndex + offset]) | UInt16(self[startIndex + offset + 1]) << 8
     }
 
     func uint32LE(_ offset: Int) -> UInt32 {

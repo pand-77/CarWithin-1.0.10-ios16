@@ -194,7 +194,7 @@ public struct ECPReq: Equatable {
     public static func encode(type: UInt16, body: Data) -> Data {
         var data = Data(capacity: body.count + 8)
         data.append(le16(type))
-        data.append(le16(UInt16(body.count)))
+        data.append(le16(UInt16(clamping: body.count)))
         data.append(le32(0))
         data.append(body)
         return data

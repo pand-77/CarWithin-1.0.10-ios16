@@ -1,8 +1,6 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
-#endif
 import UIKit
 import SwiftUI
-import AVKit
+import AVFoundation
 import Network
 import NetworkExtension
 import CoreLocation
@@ -173,8 +171,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var launchedTransportTest = false
     private enum ProjectionCommand { case start, stop }
     private var pendingProjectionCommand: ProjectionCommand?
-    #if os(iOS) && !targetEnvironment(macCatalyst)
-    #endif
     func handleProjectionURL(_ url: URL) {
         guard url.scheme?.lowercased() == "carwithin",
               url.path.isEmpty, url.query == nil, url.fragment == nil,
@@ -1302,7 +1298,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onProjectionVideoReady = { [weak self] in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-            self.restartTimestamps = []; self.receiverFailureRestarts = 0; self.autoRestarts = 0; PandaPictureInPicture.shared.noteVideoReady(surface: self.videoSurface); self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
+            self.restartTimestamps = []; self.receiverFailureRestarts = 0; self.autoRestarts = 0; self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
         }
         receiver.onStallRestart = { [weak self] reason in self?.restartCarPlay(reason: reason) }
         receiver.onListening = { [weak self] port in
@@ -1335,7 +1331,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ? CWL("正在连接车辆。请在系统设置加入车机 Wi-Fi。")
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
         networkStartupTask?.cancel()
-        networkStartupTask = Task { [weak self] in
+        networkStartupTask = Task { @MainActor [weak self] in
             var candidate: String?
             for _ in 0..<(waitingForVehicle ? 120 : 20) {
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1362,7 +1358,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func watchStartupAddress(_ initialAddress: String) {
         networkStartupTask?.cancel()
-        networkStartupTask = Task { [weak self] in
+        networkStartupTask = Task { @MainActor [weak self] in
             var candidate: String?
             var stableSamples = 0
             var lostAddress = false
@@ -1412,7 +1408,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !preservingBackgroundAudio {
             userStopped = true
             statusLabel.text = CWL("正在断开…")
-            PandaPictureInPicture.shared.stop()
         }
         localStartupID = nil
         receiver.onProjectionVideoReady = nil
@@ -1496,6 +1491,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 锁屏/退到后台只剩静音保活一条命：start() 在已运行时就是一次主动抢回，
         // 不等两秒轮询。本地解码必须继续，一旦停掉接收端就不再消费视频流，车机几十秒内就卡住。
         if keepAliveSwitch.isOn { keepAlive.start() }
+        // 后台不喂本地显示层：车机链路在 NativeReceiver 里先行消费，停预览不影响投屏，
+        // 还能避免显示层后台 failed 后反复 recover 要关键帧。回前台 becameActive 恢复。
+        receiver.setLocalVideoEnabled(false)
+        skippedLocalVideo = true
     }
     @objc private func becameActive() {
         refreshNetworkAddresses()
@@ -1561,7 +1560,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
-        PandaPictureInPicture.shared.stopForForeground()
         refreshNetworkAddresses()
         guard running else {
             if !waitingForNetwork { modeChanged() }
@@ -1581,7 +1579,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         guard running else { return }
-        PandaPictureInPicture.shared.startForBackground()
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
@@ -1594,6 +1591,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
     private func log(_ message: String) {
+        // 个别回调（如 AudioTone）在自有队列触发，统一收回主线程再碰 UI 与 lines。
+        guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.log(message) }; return }
         let timestamp = logClock.string(from: Date())
         lines.append("\(timestamp)  \(message)")
         // 200 行只够装两三次回连，一长会话就把开头（本机/车机地址、首帧时刻）挤掉，
