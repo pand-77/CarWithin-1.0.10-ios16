@@ -258,7 +258,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         explanation.font = .systemFont(ofSize: 14); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
         [heading, explanation, statusLabel, connectionHelp, networkSummary].forEach { $0.adjustsFontForContentSizeCategory = true; $0.lineBreakMode = .byWordWrapping }
         heading.lineBreakMode = .byTruncatingTail
-        statusLabel.font = .systemFont(ofSize: 15, weight: .semibold); statusLabel.numberOfLines = 1
+        statusLabel.font = .systemFont(ofSize: 13.5, weight: .semibold); statusLabel.numberOfLines = 0
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.textColor = Self.pandaBrandBlue
         let savedName = UserDefaults.standard.string(forKey: "receiverName")
         // Earlier default names follow the rename; a name the user typed is kept.
@@ -318,7 +319,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         copyLabel.numberOfLines = 0
         copyLabel.font = .systemFont(ofSize: 14)
         copyLabel.textColor = .secondaryLabel
-        statusRow.setContentHuggingPriority(.required, for: .horizontal)
+        statusRow.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let titleSide = UIStackView(arrangedSubviews: [heading, statusRow])
         titleSide.axis = .vertical; titleSide.alignment = .leading; titleSide.spacing = 8
         let titleStack = UIStackView(arrangedSubviews: [heroBadge, titleSide])
@@ -328,7 +330,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
         heroStack.backgroundColor = UIColor.white.withAlphaComponent(0.55)
-        let pandaHero = UIImageView(image: UIImage(named: "PandaHero"))
+        // 内嵌图优先：Assets 里的 PNG 在旧 workflow 构建时可能缺失，内嵌数据保证大图必显。
+        let pandaHero = UIImageView(image: PandaHeroImage.image ?? UIImage(named: "PandaHero"))
         pandaHero.contentMode = .scaleAspectFill; pandaHero.clipsToBounds = true
         pandaHero.layer.cornerRadius = 20; pandaHero.layer.cornerCurve = .continuous
         pandaHero.heightAnchor.constraint(equalToConstant: 150).isActive = true
