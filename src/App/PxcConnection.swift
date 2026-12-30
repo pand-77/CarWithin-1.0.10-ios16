@@ -131,6 +131,7 @@ final class PxcConnection: @unchecked Sendable {
     /// 说明它还停在后视画面，光推帧没用，直接整段重开 CarPlay。
     private var reverseReturnedAt: Date?
     private var pullsAtReturn = 0
+    private var reverseNotifySent = false
     /// 判定「回来之后车机一直没拉帧」的时刻（卡死标记）。
     private var stallAfterReturnAt: Date?
     private var resumeKicks = 0
@@ -828,6 +829,8 @@ final class PxcConnection: @unchecked Sendable {
             // 无论真倒车还是单纯切屏，都记下「回来」这一刻：后面 10 秒不拉帧就是卡死。
             reverseReturnedAt = Date()
             pullsAtReturn = pulls
+            reverseNotifySent = false
+            forceKeyframeOnce = true
             reversingBeganAt = nil
             condition.broadcast(); condition.unlock()
             log("\(dashboard) 车机离开倒车/切走（4113），恢复送帧")
@@ -928,9 +931,18 @@ final class PxcConnection: @unchecked Sendable {
         #if canImport(UIKit)
         isForeground = UIApplication.shared.applicationState == .active
         #endif
-        let stallWindow: TimeInterval = isForeground ? 15 : 3
-        if let returned = reverseReturnedAt, stallAfterReturnAt == nil {
-            if Date().timeIntervalSince(returned) >= stallWindow, pulls == pullsAtReturn, video != nil, !channelsBroken {
+        // 4113 回来 2 秒不拉帧先重新通知仪表开投屏；再等 3 秒仍不拉帧整段重启。
+        // 以前前台等 15 秒且只推帧，画面一直不回来（实测）。
+        let stallWindow: TimeInterval = 5
+        var reverseNotify = false
+        if let returned = reverseReturnedAt, !stopped, pulls == pullsAtReturn {
+            let sinceReturn = Date().timeIntervalSince(returned)
+            if sinceReturn >= 2, !reverseNotifySent {
+                reverseNotifySent = true
+                reverseNotify = true
+                forceKeyframeOnce = true
+            }
+            if sinceReturn >= stallWindow, stallAfterReturnAt == nil {
                 stallAfterReturnAt = Date()
                 stalledNow = true
             }
@@ -957,6 +969,15 @@ final class PxcConnection: @unchecked Sendable {
         condition.broadcast()
         condition.unlock()
 
+        if reverseNotify, !stopped {
+            log("\(dashboard) 倒车回来 2 秒没拉帧，重新通知仪表开投屏")
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self, !self.isClosed else { return }
+                // probe() 自带单飞锁，与其它探测路径不冲突；全断时 closed 已置位不会发。
+                do { try self.probe(); self.log("\(self.dashboard) 倒车恢复通知已发出，等它拉帧") }
+                catch { self.log("\(self.dashboard) 倒车恢复通知失败：\(error.localizedDescription)") }
+            }
+        }
         if extendPush {
             log("\(dashboard) 车机不拉帧，改为主动推帧（第 \(pushRounds) 轮，8 秒）")
         }
@@ -973,7 +994,7 @@ final class PxcConnection: @unchecked Sendable {
             }
         }
         if stalledNow {
-            log("\(dashboard) 倒车回来 \(Int(stallWindow)) 秒车机一直没拉帧（\(isForeground ? "前台" : "锁屏")），准备立刻整段重开 CarPlay")
+            log("\(dashboard) 倒车回来 \(Int(stallWindow)) 秒车机一直没拉帧，准备立刻整段重开 CarPlay")
         }
         guard !stopped else { return }
 
@@ -1196,6 +1217,8 @@ final class PxcConnection: @unchecked Sendable {
         defer { condition.unlock() }
         var waited = 0.0
         while !closed && failure == nil && !frameRequested && video != nil {
+            // 倒车回来卡死已判定：立刻抛错整段重启，不等满 10 秒拉帧超时。
+            if stallAfterReturnAt != nil { throw TailingError.timeout("倒车回来车机一直不拉帧") }
             if let until = pushUntil, Date() < until { return }   // 推帧模式放行
             if waited >= 10 {
                 if video == nil { frameRequested = false; return }
