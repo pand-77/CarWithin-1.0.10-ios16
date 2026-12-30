@@ -406,15 +406,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.settingsNavigation?.pushViewController(self.logPage(), animated: true)
         }, for: .touchUpInside)
 
-        var wallpaperConfig = UIButton.Configuration.gray()
-        wallpaperConfig.title = CWL("壁纸"); wallpaperConfig.cornerStyle = .capsule
-        let wallpaperButton = UIButton(configuration: wallpaperConfig)
-        wallpaperButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.revealSettings()
-            self.settingsNavigation?.pushViewController(WallpaperViewController(), animated: true)
-        }, for: .touchUpInside)
-        let bottomBar = UIStackView(arrangedSubviews: [soundButton, UIView(), wallpaperButton, logButton])
+        let bottomBar = UIStackView(arrangedSubviews: [soundButton, UIView(), logButton])
         bottomBar.axis = .horizontal; bottomBar.alignment = .center; bottomBar.spacing = 8
         bottomBar.isLayoutMarginsRelativeArrangement = true
         bottomBar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)

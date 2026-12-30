@@ -53,13 +53,12 @@ TrollStore / ldid 自签最省事；企业签会整份替换 entitlements。
 4. `车机连接地址 …，PXC 握手及媒体协商通过`
 
 ## 2026-12-30 修复版改动
-- 签名：entitlements 真正打包，含 wifi-info、keychain-access-groups 及换壁纸所需四个私有权限。必须 TrollStore/ldid 签名并保留全部 entitlement；企业签会替换权限，壁纸和身份功能将失效。出包后用 codesign -d --entitlements - 验证。
+- 签名：entitlements 真正打包，含 wifi-info、keychain-access-groups 必须保留全部 entitlement；企业签会替换权限，身份功能将失效。出包后用 codesign -d --entitlements - 验证。
 - 删灵动岛全套；清死代码（旧 PandaOutput、InstrumentVideoCanvas、TailingConnection 空壳）；核心车机输出改名 PandaOutput。
 - 触控真多指、坐标按面板尺寸、移动不打日志、快通道；连接手动 IP 保留、并行探测、缓存上次地址。
 - 自愈：重启时间窗限流+成功清零、倒车 stall 重启接通、HEVC 日志、热状态降档（serious 20fps/critical 15fps）。
 - 一键全断：禁重连→关 PiP→撤公告断媒体→摘端点→停保活释放音频→「已完全断开」。
 - 画中画小窗保活：256×124 渲染、最小窗、后台自动启动、前台收回；固定 30fps、画布 1024×496。
-- CarPlay 换壁纸：首页「壁纸」入口，浅/深双预览、相册选图裁剪、Set Light/Dark/Both、备份还原、恢复默认。
 - UI：蓝色毛玻璃 + 大熊猫首页。
 ## 上车实测清单
-冷启动首连计时；双指缩放地图；点屏幕四角；倒车切回 10 次；锁屏/后台 30 分钟看 PiP 保活；来电/Siri 后声音；停止后确认 CarPlay/Wi-Fi/声音全断；换壁纸浅/深/两者并恢复默认；午后长途 1 小时发热。
+冷启动首连计时；双指缩放地图；点屏幕四角；倒车切回 10 次；锁屏/后台 30 分钟看 PiP 保活；来电/Siri 后声音；停止后确认 CarPlay/Wi-Fi/声音全断；午后长途 1 小时发热。
