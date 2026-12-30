@@ -358,8 +358,15 @@ final class CfmotoOutput {
                         if link.isHandshakeComplete {
                             onLog("\(profile.label)等可选通道超时，但握手已完成：继续用现有链路（不切兼容模式）")
                         } else {
-onLog("\(profile.label)回连超时未握上手，保持 PXC 回连模式自动重试")
-                            throw error
+                            onLog("\(profile.label)车机没有回连（\(error.localizedDescription)），切成手机主动连车机的兼容模式（1.4 硬件）")
+                            let currentInput = self.link.onInput
+                            link.close()
+                            let compat = EcpLink(targets: targetAddresses, dashboard: profile.label, log: onLog)
+                            compat.onInput = currentInput
+                            compat.onTouch = currentInput == nil ? touchHook : nil
+                            compat.onVideoLost = keyframeHook
+                            self.link = compat
+                            try compat.start()
                         }
                     }
                     guard active else { return }

@@ -31,6 +31,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var canDetectWiFiName: Bool { (Bundle.main.object(forInfoDictionaryKey: "TDSWiFiNameDetection") as? String) == "YES" }
     /// The settings sheet while it is shown.
     private weak var settingsNavigation: UINavigationController?
+    /// 第 4、5 段持久化键：声音默认车机蓝牙；declareAudio 默认关（跟上游熊猫主路径一致）。
+    private static let pandaSoundOutputKey = "panda.soundOutput"
+    private static let pandaDeclareAudioKey = "panda.declareAudio"
     private let transportProbeButton = UIButton(type: .system)
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var networkStartupTask: Task<Void, Never>?
@@ -1344,8 +1347,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
             return
         }
+        // 第 4、5 段（上游 PandaCarPlay 声音方案）：默认声音走车机蓝牙 A2DP（prefersCarBluetooth=true），
+        // declareAudio 默认 false（跟上游熊猫主路径与 1.5 一样 audioEnabled:false）。开关打开时宣告音频并静默丢弃音频包，
+        // 不建 AVAudioEngine、不改 AVAudioSession 路由，声音仍走系统原生输出。
+        let soundChoice = UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) ?? "carBluetooth"
+        CarPlayAudio.prefersCarBluetooth = (soundChoice == "carBluetooth")
+        let declaresAudio = UserDefaults.standard.bool(forKey: Self.pandaDeclareAudioKey)
+        CarPlayAudio.silentPlayback = declaresAudio
+        log("声音输出=\(soundChoice == "carBluetooth" ? "车机蓝牙 A2DP" : "由 iPhone 输出")，熊猫宣告音频=\(declaresAudio ? "是（静默丢弃音频包）" : "否")")
         var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: false,
+            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: declaresAudio,
             deviceID: ReceiverConfiguration.persistentDeviceID())
         if !restartingAutomatically {
             autoRestarts = 0; lightLevel = 0
@@ -1855,6 +1866,9 @@ extension ReceiverViewController {
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
             // 输出固定为熊猫 MINI：页面只留地址与画面档位，不再提供输出选择器。
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            connection.append(.page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: {
+                UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) == "phone" ? CWL("由 iPhone 输出") : CWL("车机蓝牙")
+            }) { [unowned self] in self.soundPage() })
             return [
                 SettingsSection(CWL("连接与输出"), connection),
                 SettingsSection("CarPlay", [
@@ -1870,6 +1884,68 @@ extension ReceiverViewController {
                 ])
             ]
         }
+    }
+
+    // MARK: 声音（第 5 段上游 PandaCarPlay 声音方案；入口放设置页、首页不动）
+
+    private func soundPage() -> SettingsPageController {
+        page(CWL("声音")) { [unowned self] in
+            let currentSound = UserDefaults.standard.string(forKey: Self.pandaSoundOutputKey) ?? "carBluetooth"
+            let choices: [(key: String, title: String, note: String, icon: String)] = [
+                ("carBluetooth", CWL("车机蓝牙"), CWL("声音经蓝牙（A2DP）送到车机音响。第一次用请先在系统「设置 → 蓝牙」配对好车机。"), "car.fill"),
+                ("phone", CWL("由 iPhone 输出"), CWL("声音留在 iPhone（扬声器或耳机），不走车机蓝牙。"), "iphone")
+            ]
+            let outputRows = choices.map { choice in
+                var row = SettingsRow.action(choice.title, icon: (choice.icon, .systemOrange)) { [unowned self] in
+                    guard !self.running else {
+                        self.alert(CWL("请先停止 CarPlay"), CWL("停止后即可修改声音输出。"))
+                        return
+                    }
+                    UserDefaults.standard.set(choice.key, forKey: Self.pandaSoundOutputKey)
+                    self.log("声音输出设置为：" + choice.title)
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.subtitle = { choice.note }
+                row.checked = { currentSound == choice.key }
+                return row
+            }
+            let declareToggle = UISwitch()
+            declareToggle.isOn = UserDefaults.standard.bool(forKey: Self.pandaDeclareAudioKey)
+            declareToggle.addTarget(self, action: #selector(pandaDeclareAudioToggleChanged(_:)), for: .valueChanged)
+            return [
+                SettingsSection(CWL("声音输出"), footer: CWL("画面走 PXC 链路，声音默认经蓝牙 A2DP 到车机音响。运行中如需切换请先停止投屏。"), outputRows),
+                SettingsSection(CWL("声音设备与自检"), footer: CWL("点「声音设备与测试音」打开上游声音面板：点右侧图标可直接选已配对的车机蓝牙；面板里的「声音测试」会播放 10 秒 440Hz 提示音，用来确认投屏时车机蓝牙通路有没有声音。"), [
+                    .action(CWL("声音设备与测试音"), icon: ("headphones", .systemOrange)) { [unowned self] in
+                        self.presentAudioRoutePanel()
+                    },
+                    .info(CWL("当前声音路由"), audioRouteDescription)
+                ]),
+                SettingsSection(CWL("熊猫兼容"), footer: CWL("默认关闭（跟新包熊猫主路径和 1.5 一致：不宣告音频、声音交给系统路由）。开启后 /info 会宣告音频能力，同时 CarPlayAudio 静默丢弃解码后的音频包、不启动播放器、不改系统音频路由，用于排查 iOS 16 不宣告音频时只发不带 streams 的 SETUP、卡在初始化的情况。下次启动 CarPlay 生效。"), [
+                    .control(CWL("宣告音频能力（兼容开关）"), icon: ("speaker.wave.2", .systemBlue), declareToggle)
+                ])
+            ]
+        }
+    }
+
+    private func presentAudioRoutePanel() {
+        let panel = AudioRoutePanel()
+        panel.onLog = { [weak self] text in self?.log(text) }
+        panel.onTestTone = { [weak self] in
+            AudioTone.shared.onLog = { [weak self] text in self?.log(text) }
+            AudioTone.shared.start()
+        }
+        let nav = UINavigationController(rootViewController: panel)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        (settingsNavigation ?? self).present(nav, animated: true)
+    }
+
+    @objc private func pandaDeclareAudioToggleChanged(_ sender: UISwitch) {
+        UserDefaults.standard.set(sender.isOn, forKey: Self.pandaDeclareAudioKey)
+        log("宣告音频能力开关已" + (sender.isOn ? "打开（下次启动 CarPlay 生效）" : "关闭（下次启动 CarPlay 生效）"))
     }
 
     // MARK: CarPlay 画面
