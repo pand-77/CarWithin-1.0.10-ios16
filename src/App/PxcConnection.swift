@@ -76,6 +76,7 @@ final class PxcConnection: @unchecked Sendable {
     private let localIP: String
     /// 探测阶段按顺序试的候选地址：本机网段的网关优先，再兜几个常见亿连网段。
     private var targets: [String]
+    private let manualTarget: String?
     /// 探测成功后锁定的仪表地址，回连过滤也用它。
     private var targetIP: String
     /// 10920 单独断开时通知上层补一个关键帧，回连后第一帧就能直接看清。
@@ -151,7 +152,9 @@ final class PxcConnection: @unchecked Sendable {
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          log: @escaping (String) -> Void) {
         self.localIP = localIP
-        let list = targets.filter { !$0.isEmpty }
+        var list = targets.filter { !$0.isEmpty }
+        self.manualTarget = list.first
+        if let cached = UserDefaults.standard.string(forKey: "panda.lastDashboardIP"), !list.contains(cached) { list.insert(cached, at: min(1, list.count)) }
         self.targets = list.isEmpty ? ["192.168.0.1"] : list
         self.targetIP = self.targets[0]
         self.phone = phone
@@ -270,7 +273,7 @@ final class PxcConnection: @unchecked Sendable {
                 if attempt % 4 == 1 {
                     log("\(dashboard) 还没找到车机（第 \(attempt) 轮），等热点/仪表就绪后自动接着找，不需要手动重开")
                 }
-                let refreshed = Self.dashboardAddresses(localAddresses: ReceiverConfiguration.localIPv4Addresses())
+                let refreshed = Self.dashboardAddresses(localAddresses: ReceiverConfiguration.localIPv4Addresses(), manual: manualTarget)
                 if !refreshed.isEmpty { targets = refreshed }
                 Thread.sleep(forTimeInterval: 3)
             }
@@ -298,6 +301,28 @@ final class PxcConnection: @unchecked Sendable {
     /// 这里对候选地址逐个快探（0.7 秒超时），先回话的那个就是这台车的仪表。
     private func probe() throws {
         var lastError: Error?
+        // 并行快探：所有候选同时探，先回话者胜，避免串行等 20 秒。
+        if targets.count > 1 {
+            let group = DispatchGroup(); let lock = NSLock(); var found: String?
+            for candidate in targets {
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async { [self] in
+                    defer { group.leave() }
+                    if let socket = try? TailingSocket.create() {
+                        defer { socket.close() }
+                        if (try? socket.connect(localIP: "0.0.0.0", remoteIP: candidate, port: Port.probe, timeout: 0.7)) != nil,
+                           let body = try? TailingProtocol.json(["phoneType": "Android", "packageName": phone.package]),
+                           (try? socket.write(TailingProtocol.control(Command.probe, payload: body))) != nil,
+                           let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.2) }),
+                           reply.command == Command.probeAck {
+                            lock.lock(); if found == nil { found = candidate }; lock.unlock()
+                        }
+                    }
+                }
+            }
+            _ = group.wait(timeout: .now() + 2.5)
+            if let found { targetIP = found; UserDefaults.standard.set(found, forKey: "panda.lastDashboardIP"); log("\(dashboard) 并行探测命中仪表 \(found)"); return }
+        }
         for round in 1...2 {
             for candidate in targets {
                 do {
@@ -314,6 +339,7 @@ final class PxcConnection: @unchecked Sendable {
                         throw TailingError.protocolFailure("仪表拒绝了投屏探测：\(text)")
                     }
                     targetIP = candidate
+                    UserDefaults.standard.set(candidate, forKey: "panda.lastDashboardIP")
                     log("\(dashboard) 仪表在 \(candidate)，正在等它回连 \(Port.control)/\(Port.media)/\(Port.video)")
                     return
                 } catch {
@@ -1023,7 +1049,7 @@ final class PxcConnection: @unchecked Sendable {
                 let bitrate = body.count >= 24 ? Int(body.uint32LE(20)) : 0
                 width = (240...1920).contains(rawWidth) ? rawWidth : 1024
                 height = (240...1080).contains(rawHeight) ? rawHeight : 500
-                fps = (15...60).contains(rawFPS) ? rawFPS : 30
+                fps = min((15...60).contains(rawFPS) ? rawFPS : 30, 30)
                 encoder = body.count >= 32 ? 2 : 2
                 size = MediaSize(width: width & ~1, height: height & ~1, fps: fps)
                 log("\(dashboard) 采集配置按官方 ReqConfig 解析：原始 \(rawWidth)×\(rawHeight)@\(rawFPS) 码率字段=\(bitrate) → 采用 \(width)×\(height)@\(fps)")

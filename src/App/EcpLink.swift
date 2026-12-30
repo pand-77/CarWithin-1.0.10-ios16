@@ -8,7 +8,7 @@ import Foundation
 /// MIRROR_CONTROL 让车机开画面通道，然后按车机逐帧「拉」裸 H.264。
 /// 这一段是从 CarWithin-carbit 的 ECPSession（按桥接版 APK 逐字节还原）移植过来的。
 ///
-/// 对上层暴露的接口和 PxcConnection 完全一样（PandaCastLink），CfmotoOutput 那边只换对象。
+/// 对上层暴露的接口和 PxcConnection 完全一样（PandaCastLink），PandaOutput 那边只换对象。
 final class EcpLink: PandaCastLink {
     var onTouch: ((Int, Double, Double, Bool) -> Void)?
     var onInput: ((PandaInputEvent) -> Void)?

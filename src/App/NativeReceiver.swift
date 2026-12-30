@@ -60,7 +60,7 @@ final class NativeReceiver {
     private var sessionStartUptime: TimeInterval?
     private var loggedFirstVideo = false
     private var airPlayIdentity: AirPlayCredentials?
-    private let panda = CfmotoOutput(name: "panda_pxc")
+    private let panda = PandaOutput(name: "panda_pxc")
     var onPandaState: ((String) -> Void)?
     /// Main thread: the CarPlay car button was tapped (requestUI).
     var onCarUIRequested: (() -> Void)?
@@ -72,6 +72,9 @@ final class NativeReceiver {
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onProjectionVideoReady: (() -> Void)?
     var onFailure: (() -> Void)?
+    var onStallRestart: ((String) -> Void)?
+    private var pandaTouches: [Int: TouchPoint] = [:]
+    var panelSize: (width: Int, height: Int) = (1024, 496)
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true) {
         let listening = onListening
@@ -94,7 +97,7 @@ final class NativeReceiver {
                 let spec = configuration.pandaProfile.preferredSize
                 let bitrate = configuration.outputBitrate.bitsPerSecond
                     ?? min(8_000_000, Int(Double(configuration.pandaFrameRate.bitrate) * configuration.pandaProfile.bitrateScale))
-                let profile = CfmotoProfile(width: spec.width, height: spec.height,
+                let profile = PandaProfile(width: spec.width, height: spec.height,
                     fps: configuration.pandaFrameRate.rawValue, bitrate: bitrate,
                     label: "熊猫 8 寸")
                 self.panda.start(localAddress: configuration.address, targetAddresses: candidates,
@@ -104,7 +107,7 @@ final class NativeReceiver {
                     onInput: configuration.pandaHandlebarInput ? { [weak self, token = self.generation] event in
                         self?.handlePandaInput(event, generation: token)
                     } : nil,
-                    onStallRestart: nil,
+                    onStallRestart: { [weak self] reason in DispatchQueue.main.async { self?.onStallRestart?(reason) } },
                     requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("车机解码恢复")) })
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
@@ -224,10 +227,15 @@ final class NativeReceiver {
             if case let .touch(x, y, slot, down) = event {
                 // 车机触摸坐标用的是它自己的面板尺寸（熊猫 MINI 上报 1024×500），
                 // 这里先归一化，再交给 touches() 按 CarPlay 画布换算，两处不重复写像素。
-                let nx = min(max(Double(x) / 1024.0, 0), 1)
-                let ny = min(max(Double(y) / 500.0, 0), 1)
-                log("触摸: 槽 \(slot) \(down ? "按下" : "抬起") 原始(\(x),\(y)) → 归一(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
-                self.touches(source: "panda", down ? [TouchPoint(id: slot, x: nx, y: ny)] : [])
+                let nx = min(max(Double(x) / Double(max(self.panelSize.width, 1)), 0), 1)
+                let ny = min(max(Double(y) / Double(max(self.panelSize.height, 1)), 0), 1)
+                if down { self.pandaTouches[slot] = TouchPoint(id: slot, x: nx, y: ny) } else { self.pandaTouches.removeValue(forKey: slot) }
+                // 快通道：已在 receiver 队列，直接上报全量接触点，不再二次跳队列；移动不打日志。
+                if let size = self.displaySize {
+                    let report = self.touchSlots.update(source: "panda", points: Array(self.pandaTouches.values))
+                    let contacts = report.map { entry in CarPlayInfo.TouchContact(slot: entry.slot, x: UInt16(clamping: Int((min(max(entry.x,0),1) * Double(max(size.width-1,0))).rounded())), y: UInt16(clamping: Int((min(max(entry.y,0),1) * Double(max(size.height-1,0))).rounded())), down: entry.down) }
+                    if !contacts.isEmpty { self.activeMedia?.touch(contacts) }
+                }
                 return
             }
             guard case let .button(code, type) = event else { return }
