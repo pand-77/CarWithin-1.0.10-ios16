@@ -229,7 +229,12 @@ final class NativeReceiver {
                 // 这里先归一化，再交给 touches() 按 CarPlay 画布换算，两处不重复写像素。
                 let nx = min(max(Double(x) / Double(max(self.panelSize.width, 1)), 0), 1)
                 let ny = min(max(Double(y) / Double(max(self.panelSize.height, 1)), 0), 1)
+                let wasDown = self.pandaTouches[slot] != nil
                 if down { self.pandaTouches[slot] = TouchPoint(id: slot, x: nx, y: ny) } else { self.pandaTouches.removeValue(forKey: slot) }
+                // 只记按下/抬起（移动不记），带单调时间戳，下次可与帧积压对齐定位触控延迟。
+                if down != wasDown {
+                    self.log("触摸\(down ? "按下" : "抬起") 槽\(slot) (\(x),\(y)) t=\(String(format: "%.3f", ProcessInfo.processInfo.systemUptime))")
+                }
                 // 快通道：已在 receiver 队列，直接上报全量接触点，不再二次跳队列；移动不打日志。
                 if let size = self.displaySize {
                     let report = self.touchSlots.update(source: "panda", points: Array(self.pandaTouches.values))

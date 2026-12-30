@@ -299,7 +299,15 @@ final class PxcConnection: @unchecked Sendable {
 
     /// 探测只是"通知仪表可以投屏"，探不到主机不该让整条链在原地空转 8 秒。
     /// 这里对候选地址逐个快探（0.7 秒超时），先回话的那个就是这台车的仪表。
+    private var probeInFlight = false
     private func probe() throws {
+        // 三条重连踢门路径可能同时触发，同一时刻只允许一轮探测，
+        // 避免 129 次探测互相抢网络、拖慢恢复（日志实测）。
+        condition.lock()
+        if probeInFlight { condition.unlock(); return }
+        probeInFlight = true
+        condition.unlock()
+        defer { condition.lock(); probeInFlight = false; condition.unlock() }
         var lastError: Error?
         // 并行快探：所有候选同时探，先回话者胜，避免串行等 20 秒。
         if targets.count > 1 {
@@ -1136,7 +1144,7 @@ final class PxcConnection: @unchecked Sendable {
             stallAfterReturnAt = nil
             reverseReturnedAt = nil
             let pullNo = pulls
-            if pullNo <= 5 || pullNo % 30 == 0 {
+            if pullNo <= 5 || pullNo % 300 == 0 {
                 log("\(dashboard) 拉帧 #\(pullNo)（已送 \(framesSent) 帧）")
             }
             frameRequested = true
@@ -1234,7 +1242,7 @@ final class PxcConnection: @unchecked Sendable {
             let count = framesSent + 1
             framesSent = count
             condition.unlock()
-            if count <= 5 || count % 10 == 0 {
+            if count <= 5 || count % 300 == 0 {
                 log("\(dashboard) 第 \(count) 帧 \(accessUnit.count) 字节 已送")
             }
         } else {

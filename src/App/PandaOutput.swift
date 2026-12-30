@@ -460,6 +460,17 @@ final class PandaOutput {
                             continue
                         }
                         if !link.hasVideoChannel() { continue }
+                        // 等拉帧期间 latest 一直在更新，帧龄必须按等待结束后的最新帧算，
+                        // 否则通道断开几秒的等待会被误报成帧积压（日志峰值 8 秒即此）。
+                        var freshArrival = queue.sync { latest == nil ? nil : latestArrival }
+                        // 最新帧也已超过 150ms 说明源画面停了：丢弃旧帧等新帧（最多 100ms），
+                        // 恢复时强制关键帧，避免把几秒前的画面送到车机造成触控跟手感丢失。
+                        var staleWaited = 0.0
+                        while let fa = freshArrival, (ProcessInfo.processInfo.systemUptime - fa) > 0.15, staleWaited < 0.1, active {
+                            Thread.sleep(forTimeInterval: 0.01); staleWaited += 0.01
+                            freshArrival = queue.sync { latest == nil ? nil : latestArrival }
+                        }
+                        let staleDropped = freshArrival.map { (ProcessInfo.processInfo.systemUptime - $0) > 0.15 } ?? false
                         // 主动推帧模式：车机不拉 114 了，我们按 30 帧自己往前推。
                         let pushing = link.isPushMode()
                         if pushing { Thread.sleep(forTimeInterval: 0.033) }
@@ -469,12 +480,12 @@ final class PandaOutput {
                             autoreleasepool {
                                 guard active, let image = latest else { return nil }
                                 return encode(image, at: ProcessInfo.processInfo.systemUptime,
-                                              forceKeyframe: first || forceKey)
+                                              forceKeyframe: first || forceKey || staleDropped)
                             }
                         }
                         let encodeMs = (ProcessInfo.processInfo.systemUptime - encodeStarted) * 1000
                         // 这一帧从 CarPlay 解出来到现在过了多久，就是它在我们手里积压的时间。
-                        let ageMs = (ProcessInfo.processInfo.systemUptime - arrival) * 1000
+                        let ageMs = (ProcessInfo.processInfo.systemUptime - (freshArrival ?? arrival)) * 1000
                         guard let result else {
                             // 仪表已经拉帧，这里保留请求，等一帧可编码画面用关键帧补上。
                             var recovered: H264EncodedFrame?
@@ -511,7 +522,7 @@ final class PandaOutput {
                         encodeTimes.append(encodeMs)
                         ageTimes.append(ageMs)
                         sendTimes.append((ProcessInfo.processInfo.systemUptime - encodeStarted) * 1000)
-                        if sentCount % 60 == 0 {
+                        if sentCount % 300 == 0 {
                             let e = encodeTimes.sorted(); let t = sendTimes.sorted(); let a = ageTimes.sorted()
                             onLog("\(profile.label)送帧耗时：编码 \(Int(e[e.count / 2].rounded()))ms（最大 \(Int((e.last ?? 0).rounded()))ms）· 拉帧到发出 \(Int(t[t.count / 2].rounded()))ms（最大 \(Int((t.last ?? 0).rounded()))ms）· 帧积压 \(Int(a[a.count / 2].rounded()))ms（最大 \(Int((a.last ?? 0).rounded()))ms）")
                             encodeTimes.removeAll(); sendTimes.removeAll(); ageTimes.removeAll()
