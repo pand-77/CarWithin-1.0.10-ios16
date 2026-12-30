@@ -74,7 +74,7 @@ final class NativeReceiver {
     var onFailure: (() -> Void)?
     var onStallRestart: ((String) -> Void)?
     private var pandaTouches: [Int: TouchPoint] = [:]
-    var panelSize: (width: Int, height: Int) = (1024, 496)
+    var panelSize: (width: Int, height: Int) = (1024, 500)
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true) {
         let listening = onListening

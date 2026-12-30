@@ -1,3 +1,4 @@
+import Darwin
 import UIKit
 
 /// 自定义 CarPlay 壁纸（机制参考 AirWall 静态分析）：
@@ -61,6 +62,7 @@ enum CarPlayWallpaper {
         let create = unsafeBitCast(sym, to: CreateImages.self)
         guard let array = create(data as CFData, nil, 1, nil)?.takeRetainedValue() as? [Any],
               let first = array.first else { return nil }
+        guard CFGetTypeID(first as CFTypeRef) == CGImage.typeID else { return nil }
         return UIImage(cgImage: first as! CGImage)
     }
 
