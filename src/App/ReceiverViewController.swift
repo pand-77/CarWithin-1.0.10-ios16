@@ -56,6 +56,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lightLevel = 0
     private var restartingAutomatically = false
     private var pendingRestartReason: String?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
     private let controlBar = UIStackView()
@@ -1490,9 +1491,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func handleReceiverFailure() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running else { return }
-            if UIApplication.shared.applicationState == .background && !self.keepAlive.wantsBackgroundAudio {
-                self.log(CWL("接收器中断：后台且没有音频保持，停止投屏"))
-                self.stop()
+            if UIApplication.shared.applicationState == .background {
+                // 后台整段重建起不来（1.48 日志：DefunctConnection 后重启循环）：
+                // 先抢保活，重启推迟到回前台，会话链路尽量原地保留。
+                if self.keepAliveSwitch.isOn { self.keepAlive.start() }
+                self.pendingRestartReason = CWL("接收器中断，原地重建")
+                self.log(CWL("接收器中断：后台不整段重启，已抢保活，回前台自动恢复"))
                 return
             }
             guard self.restartWindowAllows() else {
@@ -1602,6 +1606,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = true
     }
     @objc private func becameActive() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
         refreshNetworkAddresses()
         refreshProjectionActivity()
         runPendingProjectionCommand()
@@ -1691,6 +1699,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         guard running else { return }
+        // 后台断言给静音保活抢回+直通切流留足时间；到期前续期并再抢一次保活。
+        if backgroundTaskID == .invalid {
+            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "PandaKeepAlive") { [weak self] in
+                guard let self else { return }
+                if self.keepAliveSwitch.isOn { self.keepAlive.start() }
+                UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
+                self.backgroundTaskID = .invalid
+                self.backgrounded()
+            }
+        }
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }

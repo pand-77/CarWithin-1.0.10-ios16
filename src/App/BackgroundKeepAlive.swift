@@ -257,7 +257,9 @@ final class BackgroundKeepAlive {
         ]))
     }
 
-    /// 44.1 kHz ±1 LSB 抖动：全零采样会被系统当成空闲，A2DP 链路进待机，导航第一句被吞。
+    /// 30 Hz 正弦、振幅约 -32 dBFS：人耳/车机喇叭基本听不见，但这是真实音频信号。
+    /// 旧版 ±1 LSB 近乎全零，1.48 日志实测进后台 2~16 秒 App 就被系统挂起
+    /// （媒体心跳停、DefunctConnection），系统把近零采样当无实际播放。
     private static let silentWAV: Data = {
         let rate: UInt32 = 44_100, samples = rate
         let dataBytes = samples * 2
@@ -268,8 +270,10 @@ final class BackgroundKeepAlive {
         wav.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
         wav.append(contentsOf: Array("data".utf8)); u32(dataBytes)
         var pcm = [UInt8](repeating: 0, count: Int(dataBytes))
-        for sample in 0..<Int(samples) where sample % 2 == 1 {
-            pcm[sample * 2] = 0xFF; pcm[sample * 2 + 1] = 0xFF
+        for sample in 0..<Int(samples) {
+            let value = Int16(800.0 * sin(2.0 * Double.pi * 30.0 * Double(sample) / Double(rate)))
+            pcm[sample * 2] = UInt8(truncatingIfNeeded: value)
+            pcm[sample * 2 + 1] = UInt8(truncatingIfNeeded: value >> 8)
         }
         wav.append(contentsOf: pcm)
         return wav

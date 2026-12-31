@@ -311,6 +311,7 @@ final class PandaOutput {
         /// 独立停帧看门狗：主循环会卡在 waitForH264Request（最长 10 秒），
         /// 靠它才能做到「CarPlay 一停数据就立刻整段重启」。
         private var stallWatchdog: DispatchSourceTimer?
+        private var appStateObservers: [NSObjectProtocol] = []
         private var stallReported = false
         /// 编码器被系统回收（-12903）后置位：后台不再反复重建 VTCompressionSession，
         /// 回到前台的下一帧才重建并强制关键帧。只在 encode 所在的 queue 上读写。
@@ -968,6 +969,21 @@ final class PandaOutput {
         /// 不重启；回到前台先请求关键帧并给 5 秒宽限，宽限后仍无画面才判定。
         private func startStallWatchdog() {
             stopStallWatchdog()
+            // 前后台切换即时更新直通判定并预请求关键帧，不等 0.5 秒轮询：
+            // 1.48 日志第一次进后台直通日志都没出现就冻住，切换太慢。
+            let center = NotificationCenter.default
+            appStateObservers = [
+                center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.lock.withLock { self.appIsActive = false; self.rawQueue.removeAll() }
+                    self.requestKeyframe()
+                },
+                center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.lock.withLock { self.appIsActive = true }
+                    self.requestKeyframe()
+                }
+            ]
             let timer = DispatchSource.makeTimerSource(queue: .main)
             timer.schedule(deadline: .now() + 1, repeating: 0.5)
             timer.setEventHandler { [weak self] in
@@ -1028,6 +1044,8 @@ final class PandaOutput {
         private func stopStallWatchdog() {
             stallWatchdog?.cancel()
             stallWatchdog = nil
+            appStateObservers.forEach(NotificationCenter.default.removeObserver)
+            appStateObservers = []
         }
 
         func close() {
