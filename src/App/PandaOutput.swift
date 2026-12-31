@@ -309,6 +309,15 @@ final class PandaOutput {
         /// 靠它才能做到「CarPlay 一停数据就立刻整段重启」。
         private var stallWatchdog: DispatchSourceTimer?
         private var stallReported = false
+        /// 编码器被系统回收（-12903）后置位：后台不再反复重建 VTCompressionSession，
+        /// 回到前台的下一帧才重建并强制关键帧。只在 encode 所在的 queue 上读写。
+        private var encoderNeedsRebuild = false
+        /// App 是否在前台：看门狗（主队列）每 0.5 秒刷新，encode（queue）读，统一走 lock。
+        private var appIsActive = true
+        /// 以下两个只在看门狗的主队列回调里读写：记录刚从后台/锁屏回来，
+        /// 回前台后给 5 秒宽限等 CarPlay 关键帧，宽限内不判定停帧。
+        private var appWasInactive = false
+        private var foregroundGraceUntil: Double = 0
         /// 最近一次从 CarPlay 收到视频数据的时刻。
         /// 看门狗必须看这个，不能看「解出来的画面」——后台/锁屏时 VideoToolbox 解码器会被收走
         /// （-12903），画面解不出来但数据一直在来，按画面判定就会把好链路误杀，反复重启。
@@ -657,6 +666,9 @@ final class PandaOutput {
         }
 
         private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+            // -12903 后编码器已标记失效：后台重建 VTCompressionSession 只会再次被系统
+            // 收回（日志里反复失败），先返回 nil 走冻结帧保链路；回前台后下一帧再重建。
+            if encoderNeedsRebuild, !lock.withLock({ appIsActive }) { return nil }
             do {
                 if encoder == nil {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
@@ -666,6 +678,10 @@ final class PandaOutput {
                         self.lock.withLock { self.encoded = result }
                     }
                     lastKeyframe = -.infinity
+                    if encoderNeedsRebuild {
+                        encoderNeedsRebuild = false
+                        onLog("\(profile.label)编码器已在前台重建（-12903 恢复），本帧强制关键帧")
+                    }
                 }
                 guard let encoder else { return nil }
                 let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
@@ -686,6 +702,12 @@ final class PandaOutput {
             } catch H264EncoderError.frameDropped {
                 return nil
             } catch {
+                // -12903 = 系统在后台/锁屏收回了编码资源：标记失效而不是立刻重建，
+                // 等回前台下一帧再建新 VTCompressionSession（见 encode 开头）。
+                if (error as? H264EncoderError)?.osStatus == -12903, !encoderNeedsRebuild {
+                    encoderNeedsRebuild = true
+                    onLog("\(profile.label)编码器被系统回收（-12903），已标记失效：后台不重建，回前台后重建并强制关键帧")
+                }
                 encoder?.invalidate()
                 encoder = nil
                 lastKeyframe = -.infinity
@@ -786,8 +808,11 @@ final class PandaOutput {
             }
         }
 
-        /// 停帧看门狗：CarPlay 6 秒（后台 8 秒）没有送来任何画面数据才判定这条流死了，
+        /// 停帧看门狗：前台时 CarPlay 6 秒没有送来任何画面数据才判定这条流死了，
         /// 立刻通知上层「关掉 CarPlay 再打开」，不再等主循环从 10 秒拉帧等待里醒过来。
+        /// 后台/锁屏时 iOS 本来就会收回 CarPlay 画面资源（modesChanged）停送画面，
+        /// 这时重启只会在后台再次停送、死循环（日志里 12 次），所以后台一律不判定、
+        /// 不重启；回到前台先请求关键帧并给 5 秒宽限，宽限后仍无画面才判定。
         private func startStallWatchdog() {
             stopStallWatchdog()
             let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -795,17 +820,35 @@ final class PandaOutput {
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 guard self.mediaReady, self.active else { return }
-                // 车机在倒车/切屏时会自己停拉帧，这时候画面本来就不动，不能算断。
-                if self.link.isReversing() { return }
                 let now = ProcessInfo.processInfo.systemUptime
+                let state = UIApplication.shared.applicationState
+                self.lock.withLock { self.appIsActive = state == .active }
+                // 后台/锁屏：iOS 收回画面资源停送是预期行为，看门狗暂停判定、不重启，
+                // 静音保活维持会话即可；重启在后台起不来新画面，只会死循环。
+                guard state == .active else {
+                    if !self.appWasInactive {
+                        self.appWasInactive = true
+                        self.onLog("\(self.profile.label)App 进入后台/锁屏：停帧看门狗暂停，不重启 CarPlay，等回前台")
+                    }
+                    self.foregroundGraceUntil = 0
+                    return
+                }
+                if self.appWasInactive {
+                    self.appWasInactive = false
+                    self.foregroundGraceUntil = now + 5
+                    self.requestKeyframe()
+                    self.onLog("\(self.profile.label)App 回到前台：已请求关键帧，停帧看门狗宽限 5 秒再判定")
+                }
+                if now < self.foregroundGraceUntil { return }
+                // 车机在倒车/切屏时会自己停拉帧，这时候画面本来就不动，不能算断。
+                // （倒车 4113 恢复逻辑在 PxcConnection，保持不变。）
+                if self.link.isReversing() { return }
                 let (arrival, data) = self.lock.withLock { (self.latestArrival, self.lastDataUptime) }
                 let last = max(data, arrival)
                 // Siri / 导航接管期间源头停帧十几秒是正常的（导航播报、Siri 在等结果），
-                // 这时候重启等于自己把整条会话掐了，而且锁屏时新会话根本起不来。
-                // 这期间把阈值放到 60 秒，冻结帧照旧重发，链路不断就行。平时 6 秒（后台 8 秒）。
-                let limit: TimeInterval = MediaPressureGuard.shared.isUnderPressure
-                    ? 60.0
-                    : (UIApplication.shared.applicationState == .active ? 6.0 : 8.0)
+                // 这时候重启等于自己把整条会话掐了。这期间把阈值放到 60 秒，
+                // 冻结帧照旧重发，链路不断就行。平时前台 6 秒。
+                let limit: TimeInterval = MediaPressureGuard.shared.isUnderPressure ? 60.0 : 6.0
                 guard last > 0, now - last > limit else { return }
                 let stalled = self.lock.withLock { () -> Bool in
                     if self.stallReported { return false }
