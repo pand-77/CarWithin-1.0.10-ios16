@@ -30,7 +30,17 @@ final class BackgroundKeepAlive {
     private var observers: [NSObjectProtocol] = []
     private var watchdog: Timer?
     private var restarts = 0
-    private(set) var isRunning = false
+    /// 是否要求保活（意图），与真实播放状态分开：isRunning 只报真值。
+    private var wanted = false
+    /// 音频中断期间暂停抢：Siri/来电占着会话时硬抢只会失败或打断对方，
+    /// 等中断结束通知再 revive。带起始时刻防结束通知丢失后永远不抢。
+    private var interruptedSince: TimeInterval?
+    /// 真实状态：要求保活且静音播放器真的在播。旧标记位播放器被停掉后
+    /// 仍报 true，上层据此以为后台能活，实际 App 已被挂起。
+    var isRunning: Bool { wanted && player?.isPlaying == true }
+    /// 是否要求保活（哪怕播放器此刻被打断/停了）：自动重启与进后台
+    /// 判定用它决定「保留还是拆除」，不能用瞬时 isPlaying 误杀。
+    var wantsBackgroundAudio: Bool { wanted }
     var onLog: ((String) -> Void)?
 
     private static let lock = NSLock()
@@ -46,7 +56,7 @@ final class BackgroundKeepAlive {
     func start() -> Bool {
         // 已经在跑时再次调用（例如锁屏前的 willResignActive）当作一次主动抢回：
         // 这时共享 session 往往刚被其它 App 动过，等两秒轮询太慢。
-        guard !isRunning else { revive(reason: CWL("进入后台或锁屏")); return true }
+        guard !wanted else { return revive(reason: CWL("进入后台或锁屏")) }
         Self.setHolding(true)
         // 首次启动失败（日志里类别为空时 OSStatus -50）不能直接放弃：先按常规路径试，
         // 失败就以 .playback/.default/mixWithOthers 硬重置连试两次——每步都是先
@@ -61,14 +71,21 @@ final class BackgroundKeepAlive {
             onLog?(CWL("后台保持启动失败：常规路径加两次硬重试均未成功，等进入后台/回前台时再试"))
             Self.setHolding(false); return false
         }
-        isRunning = true; restarts = 0
+        wanted = true; restarts = 0
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+                guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                if type == .began {
+                    // 中断期间暂停抢：对方（Siri/来电）正占着会话。
+                    self.interruptedSince = ProcessInfo.processInfo.systemUptime
+                    self.onLog?(CWL("音频中断开始，后台保持暂停抢回，等中断结束"))
+                    return
+                }
+                self.interruptedSince = nil
                 // Resume whether or not iOS sets shouldResume: staying silent means being suspended.
-                self?.revive(reason: CWL("音频中断结束"))
+                self.revive(reason: CWL("音频中断结束"))
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 // Every player is invalid after a media services reset; build a new one.
@@ -76,13 +93,13 @@ final class BackgroundKeepAlive {
                 self?.revive(reason: CWL("系统媒体服务重置"))
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+                guard let self, self.wanted, self.player?.isPlaying != true else { return }
                 self.revive(reason: CWL("音频路由变化"))
             }
         ]
         // Catches every other way the player can be stopped (session deactivated, category change).
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+            guard let self, self.wanted, self.player?.isPlaying != true else { return }
             self.revive(reason: CWL("检测到静音播放已停止"))
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -92,8 +109,10 @@ final class BackgroundKeepAlive {
     }
 
     func stop() {
-        guard isRunning else { return }
-        isRunning = false
+        guard wanted else { return }
+        wanted = false
+        interruptedSince = nil
+        retryGeneration += 1
         Self.setHolding(false)
         watchdog?.invalidate(); watchdog = nil
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -107,10 +126,20 @@ final class BackgroundKeepAlive {
     private var retryGeneration = 0
     private var lastFailureDetail: TimeInterval = 0
 
-    private func revive(reason: String) {
-        guard isRunning else { return }
+    @discardableResult
+    private func revive(reason: String) -> Bool {
+        guard wanted else { return false }
+        if player?.isPlaying == true { return true }
+        // 中断期间暂停抢（结束通知丢失时 180 秒后放行，避免永远不抢）。
+        if let since = interruptedSince, ProcessInfo.processInfo.systemUptime - since < 180 {
+            return false
+        }
+        interruptedSince = nil
         restarts += 1
-        let ok = play(reason: reason, hardReset: true)
+        // 非硬重置优先：先按当前类别/模式续播，不行再硬重置抢类别。
+        // 旧代码每次都硬重置，把 CarPlay 选好的类别/模式（Siri 的
+        // playAndRecord 等）一并踩掉，路由抖动时越抢越乱。
+        let ok = play(reason: reason, hardReset: false) || play(reason: reason, hardReset: true)
         // 正常只记前三次和每第十次，失败则每次都记：一次抖动不该把日志刷满，
         // 但失守的每一秒都要能查。
         if restarts <= 3 || restarts % 10 == 0 || !ok {
@@ -118,19 +147,23 @@ final class BackgroundKeepAlive {
                     : CWL("后台保持恢复失败（{1}，第 {2} 次），0.5 秒后再抢", [String(describing: reason), String(describing: restarts)]))
         }
         if !ok { scheduleRetry(reason: reason, attempt: 1) }
+        return ok
     }
 
-    /// 失败后按 0.5/1/2 秒连试三次，每次都是硬恢复；三次全失败才交回两秒轮询。
+    /// 失败后按 0.5/1/2 秒连试三次（同样非硬优先、硬兜底）；
+    /// 三次全失败才交回两秒轮询。
     /// 原来只再 play 一次，session 没被抢回来时 play 恒返回 false，日志里出现长达 26 秒的空白。
     private func scheduleRetry(reason: String, attempt: Int) {
-        guard attempt <= 3, isRunning else { return }
+        guard attempt <= 3, wanted else { return }
         retryGeneration += 1
         let generation = retryGeneration
         let delays: [Double] = [0.5, 1.0, 2.0]
         DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt - 1]) { [weak self] in
-            guard let self, self.isRunning, self.retryGeneration == generation else { return }
+            guard let self, self.wanted, self.retryGeneration == generation else { return }
             if self.player?.isPlaying == true { return }
-            if self.play(reason: reason, hardReset: true) {
+            // 中断期间同样暂停抢，等中断结束通知统一 revive。
+            if let since = self.interruptedSince, ProcessInfo.processInfo.systemUptime - since < 180 { return }
+            if self.play(reason: reason, hardReset: false) || self.play(reason: reason, hardReset: true) {
                 self.onLog?(CWL("后台保持已恢复（{1}，补试 {2} 次）", [String(describing: reason), String(describing: attempt)]))
             } else {
                 self.scheduleRetry(reason: reason, attempt: attempt + 1)

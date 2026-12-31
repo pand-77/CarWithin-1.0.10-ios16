@@ -131,6 +131,9 @@ final class PxcConnection: @unchecked Sendable {
     /// 说明它还停在后视画面，光推帧没用，直接整段重开 CarPlay。
     private var reverseReturnedAt: Date?
     private var pullsAtReturn = 0
+    /// 最近一次拉帧（114）时刻：倒车回来只拉一帧就停的卡死靠它判定，
+    /// 不能因为拉过一帧就把卡死检测整个撤掉。
+    private var lastPullAt: Date?
     private var reverseNotifySent = false
     /// 判定「回来之后车机一直没拉帧」的时刻（卡死标记）。
     private var stallAfterReturnAt: Date?
@@ -143,6 +146,11 @@ final class PxcConnection: @unchecked Sendable {
     private var forceKeyframeOnce = false
     private var controlSocket: TailingSocket?
     private var signalHeartbeatActive = false
+    /// 心跳线程单飞代号：每条新 10922 顶掉旧心跳线程，不许叠加多条
+    /// 线程往不同 socket 写空帧（旧代码每 accept 一次就多一条）。
+    private var signalHeartbeatGeneration = 0
+    private var heartbeatGeneration = 0
+    private var heartbeatSocket: TailingSocket?
     /// 信令保活分档（学 mini-1.5）：快速档截止时刻与原因。切屏/倒车/通道断开时进入
     /// 0.6 秒快速档防车机判会话死亡，窗口过后回落 2 秒常态节奏。
     private var signalFastUntil: Date?
@@ -156,6 +164,7 @@ final class PxcConnection: @unchecked Sendable {
     private var pulls = 0
     private var signatureBase64: String?
     private var heartbeatStarted = false
+    private var touchParseFailures = 0
     private var heartbeatCount = 0
     private var beats = 0
 
@@ -276,7 +285,7 @@ final class PxcConnection: @unchecked Sendable {
             }
             attempt += 1
             do {
-                try probe()
+                try probe(force: true)
                 break
             } catch {
                 condition.lock(); let stopped = closed || failure != nil; condition.unlock()
@@ -311,11 +320,26 @@ final class PxcConnection: @unchecked Sendable {
     /// 探测只是"通知仪表可以投屏"，探不到主机不该让整条链在原地空转 8 秒。
     /// 这里对候选地址逐个快探（0.7 秒超时），先回话的那个就是这台车的仪表。
     private var probeInFlight = false
-    private func probe() throws {
+    /// 探测统一入口：退避与单飞只在这里判，所有踢门路径都走这一道门。
+    /// 以前退避检查散在各调用方，有的路径（倒车恢复通知）根本没查，
+    /// 退避期内照样敲门。force 只给 start() 的首次找车用——那时还没
+    /// 连上，退避只会拖慢发现；其余重连踢门一律受退避约束。
+    private func probe(force: Bool = false) throws {
         // 三条重连踢门路径可能同时触发，同一时刻只允许一轮探测，
         // 避免 129 次探测互相抢网络、拖慢恢复（日志实测）。
         condition.lock()
-        if probeInFlight { condition.unlock(); return }
+        if probeInFlight {
+            condition.unlock()
+            throw TailingError.timeout("探测进行中，跳过本轮")
+        }
+        if !force, let until = probeBackoffUntil, Date() < until {
+            condition.unlock()
+            throw TailingError.timeout("探测退避中，暂不敲门")
+        }
+        if !force, leftProjectionPageAt != nil {
+            condition.unlock()
+            throw TailingError.timeout("车机离开投屏页，保活等待返回，不敲探测口")
+        }
         probeInFlight = true
         condition.unlock()
         defer { condition.lock(); probeInFlight = false; condition.unlock() }
@@ -333,7 +357,10 @@ final class PxcConnection: @unchecked Sendable {
                            let body = try? TailingProtocol.json(["phoneType": "Android", "packageName": phone.package]),
                            (try? socket.write(TailingProtocol.control(Command.probe, payload: body))) != nil,
                            let reply = try? TailingProtocol.readControl({ try socket.readExactly($0, timeout: 1.2) }),
-                           reply.command == Command.probeAck {
+                           // 并行探测也要校验 status：只认 probeAck 会把明确
+                           // 拒绝（status:false）的地址当成命中，后面全程连错车机。
+                           reply.command == Command.probeAck,
+                           (try? TailingProtocol.object(reply.payload))?["status"] as? Bool == true {
                             lock.lock(); if found == nil { found = candidate }; lock.unlock()
                         }
                     }
@@ -382,6 +409,10 @@ final class PxcConnection: @unchecked Sendable {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
+                if port == Port.control {
+                    // 登记最新一条 10922：旧连接迟到的 FIN 不能误杀新连接。
+                    condition.lock(); controlSocket = socket; condition.unlock()
+                }
                 if port == Port.video {
                     condition.lock()
                     if !closed {
@@ -492,7 +523,14 @@ final class PxcConnection: @unchecked Sendable {
                 condition.lock(); mediaStarted = false; condition.unlock()
                 return
             }
-            if let tailing = error as? TailingError, case .closed = tailing { return }
+            // 10922 干净断开（FIN）也是链路死亡：旧代码见 .closed 直接 return，
+            // failure 不置位、checkHealth 永远通过，整条链变僵尸不重连。
+            // 只有我们自己 close() 引发、或已被新 10922 顶掉的旧连接才静默。
+            if port == Port.control {
+                condition.lock(); let isCurrent = controlSocket == nil || controlSocket === socket; condition.unlock()
+                if !isCurrent { return }
+            }
+            if let tailing = error as? TailingError, case .closed = tailing, isClosed { return }
             if !isClosed {
                 condition.lock(); let since = videoSince; condition.unlock()
                 let lived = since.map { String(format: "（10920 连入后 %.1f 秒）", Date().timeIntervalSince($0)) } ?? ""
@@ -708,17 +746,32 @@ final class PxcConnection: @unchecked Sendable {
     /// 少发这一路，车机在 2~4 秒后就把 10920/10921 一起 RST 掉（252~255 实测）。
     private func startHeartbeat(_ socket: TailingSocket) {
         condition.lock()
-        if heartbeatStarted { condition.unlock(); return }
+        // 单飞：同一 socket 不重复起；新 socket 顶掉旧线程（旧标记
+        // heartbeatStarted 永不复位，新连接的心跳永远起不来）。
+        if heartbeatStarted, heartbeatSocket === socket { condition.unlock(); return }
         heartbeatStarted = true
+        heartbeatSocket = socket
+        heartbeatGeneration += 1
+        let generation = heartbeatGeneration
         condition.unlock()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             while true {
                 Thread.sleep(forTimeInterval: 0.5)
-                if self.isClosed { return }
+                self.condition.lock()
+                let current = self.heartbeatGeneration == generation
+                self.condition.unlock()
+                if self.isClosed || !current { return }
                 do {
                     try socket.write(TailingProtocol.control(Command.heartbeat, payload: Data()))
-                } catch { return }
+                } catch {
+                    self.condition.lock()
+                    if self.heartbeatGeneration == generation {
+                        self.heartbeatStarted = false; self.heartbeatSocket = nil
+                    }
+                    self.condition.unlock()
+                    return
+                }
                 self.condition.lock()
                 self.heartbeatCount += 1
                 let count = self.heartbeatCount
@@ -804,13 +857,22 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 信令保活被 CW_SIGNAL_HEARTBEAT=0 关闭")
             return
         }
+        condition.lock()
         signalHeartbeatActive = true
+        signalHeartbeatGeneration += 1
+        let generation = signalHeartbeatGeneration
+        controlSocket = socket
+        condition.unlock()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var tick = 0
             var fast = false
             var lastWake: TimeInterval = ProcessInfo.processInfo.systemUptime
             while true {
                 guard let self = self, self.signalHeartbeatActive, !self.isClosed else { return }
+                self.condition.lock()
+                let current = self.signalHeartbeatGeneration == generation
+                self.condition.unlock()
+                guard current else { return }
                 self.condition.lock()
                 let fastUntil = self.signalFastUntil
                 let fastReason = self.signalFastReason
@@ -990,18 +1052,22 @@ final class PxcConnection: @unchecked Sendable {
         // 前台给 15 秒（车机自己回来的情况不少），锁屏只给 3 秒——锁屏时用户看不见画面，
         // 干等就是「断了半天不回连」，所以尽早整段重连。
         var stalledNow = false
-        // 4113 回来 2 秒不拉帧先重新通知仪表开投屏；再等 3 秒仍不拉帧整段重启。
-        // 以前前台等 15 秒且只推帧，画面一直不回来（实测）。
+        // 4113 回来 2 秒不拉帧先重新通知仪表开投屏；最后拉帧看门狗：
+        // 回来后拉帧没有持续恢复（<30 帧）且距最后一次拉帧 ≥5 秒，
+        // 或回来满 10 秒仍没拉满 30 帧（慢拉也算卡），判定卡死整段重启。
+        // 只拉一帧就停的情况由此覆盖，不再被一帧清掉检测。
         let stallWindow: TimeInterval = 5
         var reverseNotify = false
-        if let returned = reverseReturnedAt, !stopped, pulls == pullsAtReturn {
+        if let returned = reverseReturnedAt, !stopped, pulls - pullsAtReturn < 30 {
             let sinceReturn = Date().timeIntervalSince(returned)
-            if sinceReturn >= 2, !reverseNotifySent {
+            let sinceLastPull = lastPullAt.map { Date().timeIntervalSince($0) } ?? sinceReturn
+            if sinceReturn >= 2, pulls == pullsAtReturn, !reverseNotifySent {
                 reverseNotifySent = true
                 reverseNotify = true
                 forceKeyframeOnce = true
             }
-            if sinceReturn >= stallWindow, stallAfterReturnAt == nil {
+            if (sinceReturn >= stallWindow && sinceLastPull >= stallWindow) || sinceReturn >= 10,
+               stallAfterReturnAt == nil {
                 stallAfterReturnAt = Date()
                 stalledNow = true
             }
@@ -1053,7 +1119,7 @@ final class PxcConnection: @unchecked Sendable {
             }
         }
         if stalledNow {
-            log("\(dashboard) 倒车回来 \(Int(stallWindow)) 秒车机一直没拉帧，准备立刻整段重开 CarPlay")
+            log("\(dashboard) 倒车回来后拉帧未持续恢复（最后拉帧看门狗），准备立刻整段重开 CarPlay")
         }
         guard !stopped else { return }
 
@@ -1221,8 +1287,15 @@ final class PxcConnection: @unchecked Sendable {
             lastResumeKickAt = nil
             resumeKickBusy = false
             pulls += 1
-            stallAfterReturnAt = nil
-            reverseReturnedAt = nil
+            lastPullAt = Date()
+            // 只拉一帧不算恢复：持续拉满约 1 秒（30 帧）才撤卡死检测。
+            // 旧代码一拉帧就清 reverseReturnedAt/stall，回来拉一帧再卡死
+            // 就永远没人判定，画面冻在最后一帧。
+            if reverseReturnedAt != nil, pulls - pullsAtReturn >= 30 {
+                stallAfterReturnAt = nil
+                reverseReturnedAt = nil
+                reverseNotifySent = false
+            }
             let pullNo = pulls
             if pullNo <= 5 || pullNo % 300 == 0 {
                 log("\(dashboard) 拉帧 #\(pullNo)（已送 \(framesSent) 帧）")
@@ -1241,26 +1314,22 @@ final class PxcConnection: @unchecked Sendable {
             let w = Double(negotiated.width), h = Double(negotiated.height)
             condition.unlock()
             try socket.write(TailingProtocol.auxiliary(33, token: request.token, payload: Data()))
-            if let inputHook {
-                if let touch = PandaInputParsing.parseTouch(body) {
+            // parseTouch 失败就丢弃，绝不伪造：旧兜底把解析不了的包硬凑成
+            // slot 0 的触摸（坐标/按下全是猜的），会凭空点按、还会顶掉真手指。
+            if let touch = PandaInputParsing.parseTouch(body) {
+                if let inputHook {
                     inputHook(.touch(x: touch.x, y: touch.y, slot: touch.slot, down: touch.down))
-                } else if body.count >= 8 {
-                    let action = Int(body.uint16LE(0))
-                    let rx = Double(body.uint16LE(2)), ry = Double(body.uint16LE(4))
-                    let nx = w > 0 ? min(max(rx / w, 0), 1) : 0
-                    let ny = h > 0 ? min(max(ry / h, 0), 1) : 0
-                    inputHook(.touch(x: Int((nx * 1024).rounded()), y: Int((ny * 500).rounded()), slot: 0, down: action != 1))
+                } else {
+                    let nx = w > 0 ? min(max(Double(touch.x) / w, 0), 1) : 0
+                    let ny = h > 0 ? min(max(Double(touch.y) / h, 0), 1) : 0
+                    legacyTouch?(touch.slot, nx, ny, touch.down)
                 }
-            } else if body.count >= 8 {
-                let action = Int(body.uint16LE(0))
-                let rawX = Double(body.uint16LE(2))
-                let rawY = Double(body.uint32LE(4))
-                let nx = w > 0 ? min(max(rawX / w, 0), 1) : 0
-                let ny = h > 0 ? min(max(rawY / h, 0), 1) : 0
-                legacyTouch?(0, nx, ny, action != 1)
             } else {
-                let hex = body.map { String(format: "%02x", $0) }.joined(separator: " ")
-                log("\(dashboard) 媒体通道 32 长度异常（\(body.count) 字节）hex=\(hex)")
+                condition.lock(); touchParseFailures += 1; let failures = touchParseFailures; condition.unlock()
+                if failures == 1 || failures % 50 == 0 {
+                    let hex = body.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+                    log("\(dashboard) 触摸包解析失败已丢弃（累计 \(failures) 次，\(body.count) 字节）hex=\(hex)")
+                }
             }
         default:
             log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节）→ 回 cmd+1 空",
@@ -1428,6 +1497,11 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock()
         if closed { condition.unlock(); return }
         closed = true
+        signalHeartbeatActive = false
+        signalHeartbeatGeneration += 1
+        heartbeatGeneration += 1
+        heartbeatStarted = false
+        heartbeatSocket = nil
         let sockets = resources
         resources.removeAll()
         condition.broadcast()

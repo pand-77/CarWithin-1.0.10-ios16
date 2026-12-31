@@ -261,6 +261,8 @@ final class CarPlayMediaSession {
             return
         }
         event = connection
+        // 新通道用新解析器：旧通道残留的半包不能带进来污染第一帧。
+        eventParser = RTSPParser(allowResponses: true)
         connection.reportsTerminalState = verifiedStreams != nil
         eventCipher = ControlCipher(readKey: PairVerify.derive(secret, salt: "Events-Salt", info: "Events-Read-Encryption-Key"),
             writeKey: PairVerify.derive(secret, salt: "Events-Salt", info: "Events-Write-Encryption-Key"))
@@ -277,8 +279,11 @@ final class CarPlayMediaSession {
             }
         }
         connection.onClose = { [weak self, weak connection] _ in
-            guard let self, self.verifiedStreams == nil || self.event === connection else { return }
-            self.event = nil; self.eventCipher = nil; self.onLog?(CWL("事件通道已关闭"))
+            // 只清自己这条：旧连接迟到关闭不能把已接上的新事件通道清掉。
+            guard let self, let connection, self.event === connection else { return }
+            self.event = nil; self.eventCipher = nil
+            self.eventParser = RTSPParser(allowResponses: true)
+            self.onLog?(CWL("事件通道已关闭"))
         }
         connection.start()
         flushNightMode()
@@ -341,17 +346,26 @@ final class CarPlayMediaSession {
         } catch {
             onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
             event.stop()
-            if verifiedStreams != nil { self.event = nil; self.eventCipher = nil }
+            // 写入失败的事件通道必须清掉（旧代码只在 verifiedStreams 时清，
+            // 本机路径留着死连接，hasEventChannel 恒真、关键帧/HID 永远
+            // 写进黑洞且不再重试）。清掉后新通道才能接上、重试才有目标。
+            if self.event === event {
+                self.event = nil; self.eventCipher = nil
+                self.eventParser = RTSPParser(allowResponses: true)
+            }
             return false
         }
     }
     func stop() {
-        guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
+        // 无条件幂等清理：旧 guard 在监听器已清但事件/视频/音频还在时
+        // 直接 return，死通道留着不放，下一轮 SETUP 撞上旧状态。
+        // 顺序媒体先断：视频、音频先停，再停事件/时钟与监听器。
+        stopVideoSource()
         audio.values.forEach { $0.stop() }; audio.removeAll()
         if verifiedStreams == nil || hadAudio { hadAudio = false; CarPlayAudio.endMediaSession() }
-        stopVideoSource()
         eventListener?.stop(); event?.stop(); timing?.stop()
         eventListener = nil; videoListener = nil; event = nil; video = nil; timing = nil; screen = nil; eventCipher = nil
+        eventParser = RTSPParser(allowResponses: true)
     }
     func feedback() throws -> Data? {
         guard !audio.isEmpty, let timing else { return nil }

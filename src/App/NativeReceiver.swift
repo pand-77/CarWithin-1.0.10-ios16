@@ -53,6 +53,9 @@ final class NativeReceiver {
     private var keyframeLastSent: DispatchTime?
     private var keyframeAttempts = 0
     private var keyframeReason = ""
+    /// 重试链单飞：已有链在跑时新请求只更新原因，不再叠加第二条链
+    /// （叠加会让 attempts 双倍消耗、请求风暴）。
+    private var keyframeRetryScheduled = false
     private var touchSlots = TouchSlots(count: CarPlayInfo.touchContacts)
     private var displaySize: (width: Int, height: Int)?
     private var nightMode: Bool?
@@ -223,7 +226,10 @@ final class NativeReceiver {
 
     private func handlePandaInput(_ event: PandaInputEvent, generation: UUID) {
         queue.async { [weak self] in
-            guard let self, self.generation == generation, self.activeMedia != nil else { return }
+            guard let self, self.generation == generation else { return }
+            // 触摸状态先记账再谈发送：activeMedia 暂时不在（会话重建中）时
+            // 抬起也不能吞——吞了 pandaTouches 里就留一根永远按下的假手指，
+            // 下一轮会话一摸就把旧位置一起报上去。按键才要求媒体在场。
             if case let .touch(x, y, slot, down) = event {
                 // 车机触摸坐标用的是它自己的面板尺寸（熊猫 MINI 上报 1024×500），
                 // 这里先归一化，再交给 touches() 按 CarPlay 画布换算，两处不重复写像素。
@@ -304,20 +310,27 @@ final class NativeReceiver {
         if keyframeWantedSince == nil { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
         // 250 ms throttle: several viewers recovering together share one request.
         if let last = keyframeLastSent, now.uptimeNanoseconds - last.uptimeNanoseconds < 250_000_000 { return }
+        if keyframeRetryScheduled { return }
         sendLegacyKeyFrameRequest()
     }
     private func sendLegacyKeyFrameRequest() {
+        keyframeRetryScheduled = false
         guard keyframeWantedSince != nil else { return }
-        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else { return }
         keyframeAttempts += 1
         keyframeLastSent = .now()
-        guard media.requestKeyFrame() else { return }
-        if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
+        // 发送失败（事件通道刚断/还没建）也要排重试：旧代码失败直接 return，
+        // wanted 标记留着、节流又挡住新请求，这次关键帧就永远没人再发了。
+        let sent = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media?.requestKeyFrame() ?? false
+        if sent, keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
+        if !sent {
+            log(CWL("关键帧请求未送出（事件通道不可用，第 {1} 次），稍后重试", [String(describing: keyframeAttempts)]))
+        }
         guard keyframeAttempts < 8 else {
             log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
-            keyframeWantedSince = nil; return
+            keyframeWantedSince = nil; keyframeRetryScheduled = false; return
         }
         let run = generation
+        keyframeRetryScheduled = true
         // 原先是固定 1 秒重试，日志里 p90 恢复时间正好卡在 1035 ms——就是"第一请求丢了、
         // 等满一秒才发第二发"的样子。前几次缩到 0.4 秒，最坏恢复时间从 9.5 秒压到 3 秒出头。
         queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -336,23 +349,27 @@ final class NativeReceiver {
     }
     private func stopOnQueue() {
         pandaConfirmHeld = false
-        DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
-        panda.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
         diagnosticCPU = NativeReceiver.cpuTime()
         diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
         diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
         #endif
-        localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
+        localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0; keyframeRetryScheduled = false
         touchSlots.reset()
+        // 触摸账本一并清：不清的话下一轮会话第一摸就把上一轮没抬起的
+        // 假手指带出去（车机断链时抬起事件根本到不了）。
+        pandaTouches.removeAll()
         let controlCount = connections.count, sessionCount = sessions.count
-        // 媒体流先断：iOS 收到这些连接的 FIN，才会把这一轮当作「镜像已结束」，
-        // 而不是等配件整体消失后再去重连。端点由 DirectAccessoryTransport 迟半秒撤销。
+        // 停止顺序：媒体流先断。iOS 先收到视频/事件/音频流的 FIN，才会把
+        // 这一轮当作「镜像已结束」；先断控制连接或先停车机链路，它看到的
+        // 是配件凭空消失，转头就往重连上跑，车机停在最后一帧不黑。
+        sessions.values.forEach { $0.media?.stop() }; sessions.removeAll()
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
-        sessions.values.forEach { $0.media?.stop() }; sessions.removeAll()
+        panda.stop()
+        DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         if controlCount > 0 || sessionCount > 0 {
             log(CWL("媒体流已断开：{1} 条控制连接、{2} 个会话", [String(describing: controlCount), String(describing: sessionCount)]))
         }

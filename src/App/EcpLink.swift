@@ -95,11 +95,14 @@ final class EcpLink: PandaCastLink {
             let w = Double(max(canvas.width, 1)), h = Double(max(canvas.height, 1))
             let nx = min(max(Double(event.x) / w, 0), 1)
             let ny = min(max(Double(event.y) / h, 0), 1)
+            // slot 透传真实槽位（多指不能全挤 0 号槽互相顶掉）；
+            // down 只认 down/move，up/key(4) 都是释放（与 parseTouch 一致）。
+            let down = event.action == .down || event.action == .move
             if let inputHook {
                 // 触控严格按 1.5：换算到 1.5 面板 1024×500 原像素，交给 1.5 handlePandaInput 归一化与 TouchSlots。
-                inputHook(.touch(x: Int((nx * 1024).rounded()), y: Int((ny * 500).rounded()), slot: 0, down: event.action != .up))
+                inputHook(.touch(x: Int((nx * 1024).rounded()), y: Int((ny * 500).rounded()), slot: event.slot, down: down))
             } else {
-                hook?(0, nx, ny, event.action != .up)
+                hook?(event.slot, nx, ny, down)
             }
         }
         callbacks.onVideoPull = { [weak self] in

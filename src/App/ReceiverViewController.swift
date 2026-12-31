@@ -1490,7 +1490,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func handleReceiverFailure() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running else { return }
-            if UIApplication.shared.applicationState == .background && !self.keepAlive.isRunning {
+            if UIApplication.shared.applicationState == .background && !self.keepAlive.wantsBackgroundAudio {
                 self.log(CWL("接收器中断：后台且没有音频保持，停止投屏"))
                 self.stop()
                 return
@@ -1524,20 +1524,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         applyLayoutMode(animated: true)
         sessionHasVehicleButton = false
         pendingRestartReason = nil
-        if !preservingBackgroundAudio { keepAlive.stop() }
         hideFullscreen()
         videoSurface.reset()
         inlineVideoContainer.isHidden = true
         skippedLocalVideo = false
         videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false
-        // 停止顺序有讲究：先撤 Bonjour 公告、关监听、断掉所有媒体流，最后才摘 CoreAccessories 端点。
-        // 旧顺序是先摘端点再断流，iOS 看到的是「配件凭空消失」，它会往重连上跑，
-        // 结果就是车机停在最后一帧不黑、手机上 CarPlay 一直挂着。
+        // 停止顺序：媒体流先断（receiver 内部先停媒体、再断控制与车机链路），
+        // 然后摘 CoreAccessories 端点，最后才停静音保活/交还音频。
+        // 旧顺序先停保活再断媒体：后台停止时 App 可能在媒体 FIN 发出前
+        // 就被挂起，iOS 只看到配件凭空消失，转头往重连上跑。
         receiver.onListening = nil
         controlBrowser.stop(); receiver.stop()
         log(CWL("已撤销公告并断开媒体流，准备结束本机配件会话"))
         sameDevice.stop()
+        if !preservingBackgroundAudio { keepAlive.stop() }
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : (preservingBackgroundAudio ? CWL("已停止") : CWL("已完全断开"))
@@ -1627,7 +1628,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let level = lightLevel, count = autoRestarts
         let keepVehicleNavigation = false
         updateProjectionActivity("reconnecting")
-        stop(keepVehicleNavigation: keepVehicleNavigation, preservingBackgroundAudio: preservingBackgroundAudio,
+        // 自动重启一律保留后台音频：保活在跑就不能停——停了锁屏/后台下
+        // App 随即被挂起，1.5 秒后的重启动作永远执行不到。
+        // （旧默认 preserving=false，倒车/卡死重启在后台直接把自己掐死。）
+        stop(keepVehicleNavigation: keepVehicleNavigation,
+             preservingBackgroundAudio: preservingBackgroundAudio || keepAlive.wantsBackgroundAudio,
              preservingProjectionActivity: true)
         let restartID = UUID()
         localStartupID = restartID
@@ -1689,7 +1694,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
-        if canRunInBackground {
+        // 播放器此刻被中断暂停不等于保活没了：要求保活就留着等中断结束 revive，
+        // 不能因为瞬时 !isPlaying 把整个会话停掉。
+        if canRunInBackground || keepAlive.wantsBackgroundAudio {
             log(CWL("App 已进入后台，静音保活在跑，CarPlay 继续运行"))
         } else {
             log(CWL("App 已进入后台且保活未运行，iOS 会挂起 App，已停止 CarPlay"))
