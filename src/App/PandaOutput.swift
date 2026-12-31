@@ -326,6 +326,12 @@ final class PandaOutput {
         /// 后台/编码器被回收时用来保活的最后一帧：新帧编不出来就重发它，车机不会因为拉不到帧拆链路。
         private var lastGoodFrame: H264EncodedFrame?
         private var frozenNotice = false
+        /// 后台零转码直通队列：源 CarPlay H.264 原始访问单元（Annex-B）。
+        /// 后台/锁屏时 VideoToolbox 解码+编码都被系统回收（-12903），转码链路必然冻屏；
+        /// 源画布与车机同为 1024×496，直通原码流绕开编解码器，后台画面继续动。
+        private var rawQueue: [(data: Data, keyframe: Bool)] = []
+        private var passthroughNotice = false
+        private var passthroughPrimed = false
         private var status = ""
         private let onReady: () -> Void
 
@@ -469,6 +475,49 @@ final class PandaOutput {
                             continue
                         }
                         if !link.hasVideoChannel() { continue }
+                        // 后台/锁屏或编码器已被回收：零转码直通源 H.264，不走解码+编码。
+                        let inBackground = !lock.withLock { appIsActive }
+                        if inBackground || encoderNeedsRebuild {
+                            if !passthroughNotice {
+                                // 切流必须从带 SPS/PPS 的关键帧开始，否则车机解码器参数对不上会花屏/冻屏。
+                                passthroughNotice = true
+                                passthroughPrimed = false
+                                lock.withLock { rawQueue.removeAll() }
+                                requestKeyframe()
+                                onLog("\(profile.label)后台零转码直通源 H.264（绕开被系统回收的编解码器），等关键帧切流")
+                            }
+                            let raw: (data: Data, keyframe: Bool)? = lock.withLock {
+                                guard !rawQueue.isEmpty else { return nil }
+                                if !passthroughPrimed {
+                                    guard let idx = rawQueue.firstIndex(where: { $0.keyframe }) else {
+                                        rawQueue.removeAll(); return nil
+                                    }
+                                    rawQueue.removeFirst(idx)
+                                }
+                                return rawQueue.removeFirst()
+                            }
+                            if let raw {
+                                passthroughPrimed = true
+                                try link.sendH264(raw.data, dropIfBusy: link.isPushMode())
+                                lastSentUptime = ProcessInfo.processInfo.systemUptime
+                                first = false
+                                continue
+                            }
+                            if let frozen = lock.withLock({ lastGoodFrame }) {
+                                try link.sendH264(frozen.data, dropIfBusy: link.isPushMode())
+                                lastSentUptime = ProcessInfo.processInfo.systemUptime
+                                continue
+                            }
+                            Thread.sleep(forTimeInterval: 0.05)
+                            continue
+                        }
+                        if passthroughNotice {
+                            passthroughNotice = false
+                            passthroughPrimed = false
+                            lock.withLock { rawQueue.removeAll() }
+                            requestKeyframe()
+                            onLog("\(profile.label)回到前台：退出直通，恢复转码并请求关键帧")
+                        }
                         // 等拉帧期间 latest 一直在更新，帧龄必须按等待结束后的最新帧算，
                         // 否则通道断开几秒的等待会被误报成帧积压（日志峰值 8 秒即此）。
                         var freshArrival = queue.sync { latest == nil ? nil : latestArrival }
@@ -596,9 +645,20 @@ final class PandaOutput {
                 return (true, false)
             }
             if needsKeyframe { requestKeyframe() }
-            guard accepted else { return }
+            // 直通队列独立于解码积压：后台解码器失效时 queued 会满、skipping 丢帧，
+            // 若 raw 也跟着丢，后台直通就没帧可送。先入直通队列再判解码接受。
             let now = ProcessInfo.processInfo.systemUptime
-            lock.withLock { lastDataUptime = now }
+            lock.withLock {
+                guard !cancelled, acceptingFrames else { return }
+                lastDataUptime = now
+                rawQueue.append((data, keyframe))
+                if rawQueue.count > 90, let idx = rawQueue.lastIndex(where: { $0.keyframe }) {
+                    rawQueue.removeFirst(idx)
+                } else if rawQueue.count > 180 {
+                    rawQueue.removeFirst(rawQueue.count - 180)
+                }
+            }
+            guard accepted else { return }
             queue.async { [self] in
                 autoreleasepool {
                     defer { lock.withLock { queued -= 1 } }
