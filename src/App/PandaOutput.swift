@@ -317,6 +317,9 @@ final class PandaOutput {
         /// 后台/编码器被回收时用来保活的最后一帧：新帧编不出来就重发它，车机不会因为拉不到帧拆链路。
         private var lastGoodFrame: H264EncodedFrame?
         private var frozenNotice = false
+        /// 编码器无报错却连续不出帧（frameDropped/回调为空）的计数：
+        /// 后台被系统收资源不一定报 -12903，只靠报错回调会永远定格。
+        private var encodeNilStreak = 0
         private var status = ""
         private let onReady: () -> Void
 
@@ -682,9 +685,13 @@ final class PandaOutput {
                     if frame.isKeyframe { lastKeyframe = now }
                     lastGoodFrame = frame
                     frozenNotice = false
+                    encodeNilStreak = 0
+                } else {
+                    noteEncodeNil()
                 }
                 return frame
             } catch H264EncoderError.frameDropped {
+                noteEncodeNil()
                 return nil
             } catch {
                 // -12903 = 系统收回编码资源：不分前后台立刻作废，下一轮短重试
@@ -701,6 +708,20 @@ final class PandaOutput {
                 logCodecFailure("编码", error)
                 return nil
             }
+        }
+
+        /// 无报错不出帧的原地自愈：连续 5 次编不出就作废编码器，
+        /// 下一轮短重试按 0.5 秒限频重建并强制关键帧，不等 -12903。
+        private func noteEncodeNil() {
+            encodeNilStreak += 1
+            guard encodeNilStreak >= 5 else { return }
+            encodeNilStreak = 0
+            onLog("\(profile.label)编码器无报错连续不出帧，原地重建并强制关键帧")
+            encoder?.invalidate()
+            encoder = nil
+            lastKeyframe = -.infinity
+            lock.withLock { encoded = nil }
+            lastCodecFailure = ProcessInfo.processInfo.systemUptime
         }
 
         /// 复用一块缩放用缓冲：原来每帧都新建 2MB 的 IOSurface，30 帧下来就是每秒 60MB 的分配，

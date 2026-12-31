@@ -129,7 +129,12 @@ final class BackgroundKeepAlive {
     @discardableResult
     private func revive(reason: String) -> Bool {
         guard wanted else { return false }
-        if player?.isPlaying == true { return true }
+        // 播放器在播但共享会话类别已被别的 App 改走时不能算保活成功：
+        // willResignActive/didBecomeActive 抢回必须真抢，失败走 0.5/1/2 秒补试。
+        let category = AVAudioSession.sharedInstance().category
+        if player?.isPlaying == true, category == .playback || category == .playAndRecord {
+            return true
+        }
         // 中断期间暂停抢（结束通知丢失时 180 秒后放行，避免永远不抢）。
         if let since = interruptedSince, ProcessInfo.processInfo.systemUptime - since < 180 {
             return false
