@@ -1,3 +1,6 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import ActivityKit
+#endif
 import UIKit
 import SwiftUI
 import AVFoundation
@@ -173,6 +176,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var launchedTransportTest = false
     private enum ProjectionCommand { case start, stop }
     private var pendingProjectionCommand: ProjectionCommand?
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private var projectionActivity: (any Sendable)?
+    private var projectionActivityTask: Task<Void, Never>?
+    private var projectionLastPhase: String?
+    private var projectionLastBattery: [String] = []
+    private var projectionLastShowsBattery = false
+    private var projectionLastBatteryAt: Date?
+    private var projectionBatteryWork: DispatchWorkItem?
+    #endif
+    private var projectionPhase: String?
+    private let projectionActivityEnabledKey = "projectionActivityEnabled"
     func handleProjectionURL(_ url: URL) {
         guard url.scheme?.lowercased() == "carwithin",
               url.path.isEmpty, url.query == nil, url.fragment == nil,
@@ -197,17 +211,93 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             modeChanged()
             lastToggleAt = 0   // 命令入口不是双击，别被人工防抖吞掉
             toggleReceiver()
+            if !running, !waitingForNetwork { endProjectionActivity() }
         case .stop:
             pendingRestartReason = nil
             stop()
         }
     }
 
+    private func updateProjectionActivity(_ phase: String, force: Bool = false) {
+        projectionPhase = phase
+        refreshProjectionActivity(force: force)
+    }
 
+    private func refreshProjectionActivity(force: Bool = false) {
+        guard UserDefaults.standard.object(forKey: projectionActivityEnabledKey) as? Bool ?? true else { return }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 16.2, *) else { return }
+        let showsBattery = false
+        guard let phase = projectionPhase ?? (showsBattery ? "battery" : nil),
+              let newPhase = ProjectionActivity.Phase(rawValue: phase) else {
+            if projectionLastPhase != nil { endProjectionActivity(clearPhase: false) }
+            return
+        }
+        if let previous = projectionLastPhase, (previous == "battery") != (phase == "battery") {
+            endProjectionActivity(clearPhase: false)
+        }
+        let battery: [String] = []
+        let now = Date()
+        if !force, projectionLastPhase == phase, !battery.isEmpty, let last = projectionLastBatteryAt,
+           now.timeIntervalSince(last) < 5 {
+            if projectionBatteryWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.projectionBatteryWork = nil
+                    self.refreshProjectionActivity()
+                }
+                projectionBatteryWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5 - now.timeIntervalSince(last), execute: work)
+            }
+            return
+        }
+        if !force, projectionLastPhase == phase, battery.isEmpty, projectionLastBattery.isEmpty,
+           projectionLastShowsBattery == showsBattery { return }
+        projectionBatteryWork?.cancel()
+        projectionBatteryWork = nil
+        projectionLastBattery = battery
+        projectionLastShowsBattery = showsBattery
+        projectionLastBatteryAt = battery.isEmpty ? nil : now
+        let state = ProjectionActivity.ContentState(phase: newPhase, battery: battery, showsBattery: showsBattery)
+        let content = ActivityContent(state: state, staleDate: battery.isEmpty ? nil : now.addingTimeInterval(15))
+        if let activity = projectionActivity as? Activity<ProjectionActivity> {
+            projectionLastPhase = phase
+            projectionActivityTask?.cancel()
+            projectionActivityTask = Task {
+                guard !Task.isCancelled else { return }
+                await activity.update(content)
+            }
+        } else if UIApplication.shared.applicationState == .active, ActivityAuthorizationInfo().areActivitiesEnabled {
+            let attributes = ProjectionActivity(output: HeadUnitOutput.pandaMini.title, startedAt: .now)
+            do {
+                projectionActivity = try Activity.request(attributes: attributes, content: content)
+                projectionLastPhase = phase
+            } catch {
+                log("CarWithin Live Activity: " + error.localizedDescription)
+                projectionLastPhase = phase
+            }
+        }
+        #endif
+    }
 
-
-
-
+    private func endProjectionActivity(clearPhase: Bool = true) {
+        if clearPhase { projectionPhase = nil }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        projectionLastPhase = nil
+        projectionLastBattery = []
+        projectionLastShowsBattery = false
+        projectionLastBatteryAt = nil
+        projectionBatteryWork?.cancel()
+        projectionBatteryWork = nil
+        projectionActivityTask?.cancel()
+        projectionActivityTask = nil
+        if #available(iOS 16.2, *), let activity = projectionActivity as? Activity<ProjectionActivity> {
+            projectionActivity = nil
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+        #endif
+        if clearPhase { refreshProjectionActivity() }
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -1308,6 +1398,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         view.endEditing(true)
         running = true; setEditing(false); applyLayoutMode(animated: true)
         statusLabel.text = CWL("正在启动本机 CarPlay…")
+        updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
         UIApplication.shared.isIdleTimerDisabled = true
         let startupID = UUID()
         localStartupID = startupID
@@ -1316,6 +1407,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
             self.restartTimestamps = []; self.receiverFailureRestarts = 0; self.autoRestarts = 0; self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
+            self.updateProjectionActivity("video")
         }
         receiver.onStallRestart = { [weak self] reason in self?.restartCarPlay(reason: reason) }
         receiver.onListening = { [weak self] port in
@@ -1341,6 +1433,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func waitForLocalNetwork(waitingForVehicle: Bool) {
+        updateProjectionActivity("connecting")
         waitingForNetwork = true
         setEditing(false)
         applyLayoutMode()
@@ -1363,6 +1456,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.lastToggleAt = 0
                     self.toggleReceiver()
                     self.restartingAutomatically = false
+                    if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
                     return
                 }
                 candidate = address
@@ -1420,7 +1514,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false) {
+    private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
+                      preservingProjectionActivity: Bool = false) {
+        // 全断才结束灵动岛；自动重启走 preservingProjectionActivity，活动跨重启保留。
+        if !preservingProjectionActivity { endProjectionActivity() }
         // 一键全断：先禁重连，再有序拆解，最后状态验证文案。
         if !preservingBackgroundAudio {
             userStopped = true
@@ -1520,6 +1617,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func becameActive() {
         pictureInPicture.stop()
         refreshNetworkAddresses()
+        refreshProjectionActivity()
         runPendingProjectionCommand()
         receiver.setLocalVideoEnabled(true)
         if running { UIApplication.shared.isIdleTimerDisabled = true }
@@ -1543,8 +1641,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let level = lightLevel, count = autoRestarts
         let keepVehicleNavigation = false
+        updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: keepVehicleNavigation, preservingBackgroundAudio: preservingBackgroundAudio,
-             )
+             preservingProjectionActivity: true)
         let restartID = UUID()
         localStartupID = restartID
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
@@ -1555,6 +1654,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.lastToggleAt = 0
             self.toggleReceiver()
             self.restartingAutomatically = false
+            if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
         }
     }
 
