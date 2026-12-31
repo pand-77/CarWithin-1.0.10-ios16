@@ -134,6 +134,9 @@ final class PxcConnection: @unchecked Sendable {
     /// 最近一次拉帧（114）时刻：倒车回来只拉一帧就停的卡死靠它判定，
     /// 不能因为拉过一帧就把卡死检测整个撤掉。
     private var lastPullAt: Date?
+    /// 4113 时的已送帧数：推帧模式下车机不拉帧但帧在持续送出，
+    /// 不能因为 pulls 不涨就误判卡死。
+    private var framesAtReturn = 0
     private var reverseNotifySent = false
     /// 判定「回来之后车机一直没拉帧」的时刻（卡死标记）。
     private var stallAfterReturnAt: Date?
@@ -948,6 +951,7 @@ final class PxcConnection: @unchecked Sendable {
             // 无论真倒车还是单纯切屏，都记下「回来」这一刻：后面 10 秒不拉帧就是卡死。
             reverseReturnedAt = Date()
             pullsAtReturn = pulls
+            framesAtReturn = framesSent
             reverseNotifySent = false
             forceKeyframeOnce = true
             reversingBeganAt = nil
@@ -1058,6 +1062,12 @@ final class PxcConnection: @unchecked Sendable {
         // 只拉一帧就停的情况由此覆盖，不再被一帧清掉检测。
         let stallWindow: TimeInterval = 5
         var reverseNotify = false
+        if reverseReturnedAt != nil, framesSent - framesAtReturn >= 30, pulls == pullsAtReturn {
+            // 推帧模式恢复：帧持续送出满约 1 秒，撤卡死检测。
+            reverseReturnedAt = nil
+            stallAfterReturnAt = nil
+            reverseNotifySent = false
+        }
         if let returned = reverseReturnedAt, !stopped, pulls - pullsAtReturn < 30 {
             let sinceReturn = Date().timeIntervalSince(returned)
             let sinceLastPull = lastPullAt.map { Date().timeIntervalSince($0) } ?? sinceReturn
