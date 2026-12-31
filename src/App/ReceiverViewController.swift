@@ -110,6 +110,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let connectionHelp = UILabel()
     private let logView = UITextView()
     private let videoSurface = H264Surface()
+    /// 画中画保活小窗（256×124，与车机 1024×496 同比例的四分之一画布）。
+    private let pictureInPicture = PandaPictureInPicture()
     private let inlineVideoContainer = UIView()
     private var stackLeading: NSLayoutConstraint?
     private var stackTrailing: NSLayoutConstraint?
@@ -143,8 +145,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     /// Local frames were dropped in the background; the display needs a new keyframe on return.
     private var skippedLocalVideo = false
-    /// 后台只剩一条命：静音保活音频。画中画已整体移除，手机屏幕和锁屏都不再出现浮窗。
-    private var canRunInBackground: Bool { keepAlive.isRunning }
+    /// 后台两条命：静音保活音频 + 画中画小窗，任一在跑会话就能活。
+    private var canRunInBackground: Bool { keepAlive.isRunning || pictureInPicture.isActive }
     private let fullscreenButton = UIButton(type: .system)
     private let videoActions = UIStackView()
     private let passwordStatus = StatusLabel()
@@ -568,7 +570,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 反过来，只要保活还在，就必须继续解码——一停就没人消费视频流，
             // 车机端发送缓冲堆满，画面就卡在最后一帧不动了。
             if UIApplication.shared.applicationState == .background,
-               !self.keepAlive.isRunning {
+               !self.keepAlive.isRunning, !self.pictureInPicture.isActive {
+                self.skippedLocalVideo = true; return
+            }
+            // PiP 小画布前后台都喂帧：退后台弹出时才有画面，后台靠它保活。
+            self.pictureInPicture.enqueue(accessUnit: data, codec: codec)
+            if UIApplication.shared.applicationState == .background {
+                // 后台只喂 PiP 小窗，本地大预览层停喂，避免显示层 failed 反复要关键帧。
                 self.skippedLocalVideo = true; return
             }
             // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
@@ -612,6 +620,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.receiver.touches(source: "local", points)
             self?.refreshFullscreenExitButton()
         }
+        pictureInPicture.onLog = { [weak self] in self?.log($0) }
+        pictureInPicture.onKeyframeNeeded = { [weak self] reason in
+            guard let self, self.running else { return }
+            self.receiver.requestKeyFrame(reason: reason)
+        }
+        pictureInPicture.attach(to: view)
         receiver.onPandaState = { [weak self] message in
             guard let self, self.running else { return }
             self.updatePandaStatus(message)
@@ -1423,6 +1437,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sessionHasVehicleButton = false
         pendingRestartReason = nil
         if !preservingBackgroundAudio { keepAlive.stop() }
+        if !preservingBackgroundAudio { pictureInPicture.reset() }
         hideFullscreen()
         videoSurface.reset()
         inlineVideoContainer.isHidden = true
@@ -1494,12 +1509,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 锁屏/退到后台只剩静音保活一条命：start() 在已运行时就是一次主动抢回，
         // 不等两秒轮询。本地解码必须继续，一旦停掉接收端就不再消费视频流，车机几十秒内就卡住。
         if keepAliveSwitch.isOn { keepAlive.start() }
-        // 后台不喂本地显示层：车机链路在 NativeReceiver 里先行消费，停预览不影响投屏，
-        // 还能避免显示层后台 failed 后反复 recover 要关键帧。回前台 becameActive 恢复。
-        receiver.setLocalVideoEnabled(false)
-        skippedLocalVideo = true
+        // 退后台弹出画中画小窗保活（用户澄清恢复）；PiP 起不来才走旧路停本地喂帧。
+        if pictureInPicture.start() {
+            log(CWL("退后台：画中画小窗保活，投屏继续"))
+        } else {
+            receiver.setLocalVideoEnabled(false)
+            skippedLocalVideo = true
+        }
     }
     @objc private func becameActive() {
+        pictureInPicture.stop()
         refreshNetworkAddresses()
         runPendingProjectionCommand()
         receiver.setLocalVideoEnabled(true)
@@ -1586,9 +1605,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
         if canRunInBackground {
-            log(CWL("App 已进入后台，静音保活在跑，CarPlay 继续运行"))
+            log(CWL("App 已进入后台，静音保活/画中画在跑，CarPlay 继续运行"))
         } else {
-            log(CWL("App 已进入后台且静音保活未运行，iOS 会挂起 App，已停止 CarPlay"))
+            log(CWL("App 已进入后台且保活未运行，iOS 会挂起 App，已停止 CarPlay"))
             stop()
         }
     }
@@ -1791,7 +1810,7 @@ extension ReceiverViewController {
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("车辆名称与按钮"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
                 ]),
-                SettingsSection(CWL("后台运行"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台只用静音音频保活，不弹出画中画浮窗；后台运行会增加耗电。"), [
+                SettingsSection(CWL("后台运行"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台弹出画中画小窗并用静音音频保活；后台运行会增加耗电。"), [
                     .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch)
                 ]),
                 SettingsSection(CWL("诊断"), [

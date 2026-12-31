@@ -143,6 +143,16 @@ final class PxcConnection: @unchecked Sendable {
     private var forceKeyframeOnce = false
     private var controlSocket: TailingSocket?
     private var signalHeartbeatActive = false
+    /// 信令保活分档（学 mini-1.5）：快速档截止时刻与原因。切屏/倒车/通道断开时进入
+    /// 0.6 秒快速档防车机判会话死亡，窗口过后回落 2 秒常态节奏。
+    private var signalFastUntil: Date?
+    private var signalFastReason = ""
+    /// 车机已离开投屏页面（4112 且未回来）：保活等待返回，期间不敲 10930 探测口
+    /// （投屏期间该口本来就关着，敲了只会被拒、触发探测重启循环，日志实测）。
+    private var leftProjectionPageAt: Date?
+    /// 10930 探测连续失败退避：失败越多间隔越长（6→12→24→30 秒封顶），成功清零。
+    private var consecutiveProbeFailures = 0
+    private var probeBackoffUntil: Date?
     private var pulls = 0
     private var signatureBase64: String?
     private var heartbeatStarted = false
@@ -330,7 +340,7 @@ final class PxcConnection: @unchecked Sendable {
                 }
             }
             _ = group.wait(timeout: .now() + 2.5)
-            if let found { targetIP = found; UserDefaults.standard.set(found, forKey: "panda.lastDashboardIP"); log("\(dashboard) 并行探测命中仪表 \(found)"); return }
+            if let found { noteProbeResult(success: true); targetIP = found; UserDefaults.standard.set(found, forKey: "panda.lastDashboardIP"); log("\(dashboard) 并行探测命中仪表 \(found)"); return }
         }
         for round in 1...2 {
             for candidate in targets {
@@ -347,6 +357,7 @@ final class PxcConnection: @unchecked Sendable {
                     guard reply.command == Command.probeAck, try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
                         throw TailingError.protocolFailure("仪表拒绝了投屏探测：\(text)")
                     }
+                    noteProbeResult(success: true)
                     targetIP = candidate
                     UserDefaults.standard.set(candidate, forKey: "panda.lastDashboardIP")
                     log("\(dashboard) 仪表在 \(candidate)，正在等它回连 \(Port.control)/\(Port.media)/\(Port.video)")
@@ -360,6 +371,7 @@ final class PxcConnection: @unchecked Sendable {
                 }
             }
         }
+        noteProbeResult(success: false)
         throw lastError ?? TailingError.timeout("探测仪表")
     }
 
@@ -380,6 +392,7 @@ final class PxcConnection: @unchecked Sendable {
                         video = socket
                         videoSince = Date()
                         videoLostAt = nil
+                        leftProjectionPageAt = nil
                         kicksThisLoss = 0
                         neverVideoKicks = 0
                         lastNeverVideoKickAt = Date.distantPast
@@ -475,6 +488,7 @@ final class PxcConnection: @unchecked Sendable {
                 // 同理：10921 断掉时车机会自己重连（11:26 日志里 2 秒后就回来了），
                 // 整链拆除会导致重新握手、黑屏几秒，这里只丢掉这一路。
                 log("\(dashboard) 媒体通道断开（\(error.localizedDescription)），保留控制与视频链路，等车机回连 10921")
+                enterSignalFastTier(reason: "媒体通道断开")
                 condition.lock(); mediaStarted = false; condition.unlock()
                 return
             }
@@ -757,6 +771,34 @@ final class PxcConnection: @unchecked Sendable {
     /// Siri / 导航接管音频时源头停帧，正是车机最容易拆链的时候：这段时间把空帧
     /// 加密到 0.6 秒；0x70000000 仍按 14 秒一条发——278 实测按「心跳次数」算，
     /// 密集发 0x70000000 反而让车机更快把链路拆掉。
+    private func noteProbeResult(success: Bool) {
+        condition.lock()
+        if success {
+            consecutiveProbeFailures = 0; probeBackoffUntil = nil
+        } else {
+            consecutiveProbeFailures += 1
+            let backoff = min(30.0, 6.0 * pow(2.0, Double(min(consecutiveProbeFailures - 1, 3))))
+            probeBackoffUntil = Date().addingTimeInterval(backoff)
+        }
+        condition.unlock()
+    }
+
+    /// 进入信令保活快速档并立即补发一条空帧（1.5 的「补发保活」）：
+    /// 会话最容易被车机判死的时刻（切屏/倒车/通道断开/刚回来）把节拍加密，
+    /// 窗口过后心跳线程自己回落 2 秒节奏。
+    private func enterSignalFastTier(reason: String, seconds: TimeInterval = 15) {
+        condition.lock()
+        let until = Date().addingTimeInterval(seconds)
+        if signalFastUntil == nil || until > (signalFastUntil ?? .distantPast) {
+            signalFastUntil = until; signalFastReason = reason
+        }
+        let socket = controlSocket
+        condition.unlock()
+        if let socket, !isClosed {
+            try? socket.write(TailingProtocol.control(0, payload: Data()))
+        }
+    }
+
     private func startSignalHeartbeat(_ socket: TailingSocket) {
         if ProcessInfo.processInfo.environment["CW_SIGNAL_HEARTBEAT"] == "0" {
             log("\(dashboard) 信令保活被 CW_SIGNAL_HEARTBEAT=0 关闭")
@@ -769,10 +811,22 @@ final class PxcConnection: @unchecked Sendable {
             var lastWake: TimeInterval = ProcessInfo.processInfo.systemUptime
             while true {
                 guard let self = self, self.signalHeartbeatActive, !self.isClosed else { return }
-                let wanted = AudioTakeover.isActive
+                self.condition.lock()
+                let fastUntil = self.signalFastUntil
+                let fastReason = self.signalFastReason
+                let waitingReturn = self.leftProjectionPageAt != nil
+                self.condition.unlock()
+                let inFastWindow = fastUntil.map { Date() < $0 } ?? false
+                let wanted = AudioTakeover.isActive || inFastWindow || waitingReturn
                 if wanted != fast {
                     fast = wanted
-                    self.log("\(self.dashboard) 信令保活切到\(fast ? "0.6 秒（Siri 接管期间）" : "2 秒（常态）")")
+                    if fast {
+                        let why = AudioTakeover.isActive ? "Siri 接管期间"
+                            : (waitingReturn ? "车机离开投屏页，保活等待返回" : fastReason)
+                        self.log("\(self.dashboard) 会话保活进入快速档：0.6 秒（\(why)）")
+                    } else {
+                        self.log("\(self.dashboard) 会话保活回落 2 秒节奏")
+                    }
                 }
                 Thread.sleep(forTimeInterval: fast ? 0.6 : 2.0)
                 guard !self.isClosed else { return }
@@ -818,10 +872,13 @@ final class PxcConnection: @unchecked Sendable {
         if code == 4112 {
             reverseSeenAt = Date()
             reversingBeganAt = Date()
+            leftProjectionPageAt = Date()
             stallAfterReturnAt = nil
             reverseReturnedAt = nil
             condition.broadcast(); condition.unlock()
             log("\(dashboard) 车机报了 4112（倒车/切屏）：先看 10920 会不会关——关了才是真倒车")
+            log("\(dashboard) 车机已离开投屏页面，正在保活等待其返回")
+            enterSignalFastTier(reason: "车机离开投屏页")
         } else if code == 4113 {
             // 只有「真的停过帧的倒车」才算：普通切屏（Siri/导航/回主页）在 isReversing()
             // 里已经把 reversingBeganAt 清掉，这里不会记，避免喊 Siri 也被整段重启。
@@ -832,8 +889,10 @@ final class PxcConnection: @unchecked Sendable {
             reverseNotifySent = false
             forceKeyframeOnce = true
             reversingBeganAt = nil
+            leftProjectionPageAt = nil
             condition.broadcast(); condition.unlock()
             log("\(dashboard) 车机离开倒车/切走（4113），恢复送帧")
+            enterSignalFastTier(reason: "车机刚回到投屏页", seconds: 10)
         } else {
             condition.unlock()
         }
@@ -854,11 +913,12 @@ final class PxcConnection: @unchecked Sendable {
         var clearedByScreenSwitch = false
         if videoAlive, waited >= 1.5 {
             reversingBeganAt = nil
+            leftProjectionPageAt = nil
             clearedByScreenSwitch = true
         } else if !videoAlive {
             // 4112 + 10920 真没了 = 车机去看后视了，这才是需要全量重启的真倒车。
             reverseVideoClosedAt = Date()
-            if waited >= 30 { reversingBeganAt = nil }
+            if waited >= 30 { reversingBeganAt = nil; leftProjectionPageAt = nil }
         }
         let counting = reversingBeganAt != nil
         condition.unlock()
@@ -920,7 +980,10 @@ final class PxcConnection: @unchecked Sendable {
             extendPush = true
         }
         let sinceKick = lastResumeKickAt.map { Date().timeIntervalSince($0) } ?? 999
-        let resumeReady = pending != nil && channelsBroken && !resumeKickBusy
+        // 离开投屏页等待返回期间不敲 10930（会被拒）；探测退避期内也不重复敲门。
+        let waitingReturn = leftProjectionPageAt != nil
+        let probeCoolingDown = probeBackoffUntil.map { Date() < $0 } ?? false
+        let resumeReady = pending != nil && channelsBroken && !resumeKickBusy && !probeCoolingDown
             && (resumeKicks == 0 ? sincePending >= 2 : sinceKick >= 6)
         // 倒车/切屏回来车机还不拉帧：它停在后视或卡在自己的画面，推帧没用，
         // 标记卡死，让推流线程抛错，走上层「关掉 CarPlay 再重开」。
@@ -953,7 +1016,7 @@ final class PxcConnection: @unchecked Sendable {
         // 这时干等就是「车上一直黑、手机上看不出在回连」，主动去 10930 再敲一次门，
         // 让它重新走一遍开投屏流程、把 10920 连上来。
         var neverVideoKick = false
-        if configured, missingVideo, !stopped, let negotiatedAt,
+        if configured, missingVideo, !stopped, !waitingReturn, !probeCoolingDown, let negotiatedAt,
            Date().timeIntervalSince(negotiatedAt) >= 2.5,
            neverVideoKicks < 8,
            Date().timeIntervalSince(lastNeverVideoKickAt) >= 6 {
@@ -1011,7 +1074,7 @@ final class PxcConnection: @unchecked Sendable {
             }
         }
 
-        guard missingVideo, let lostAt else { return }
+        guard missingVideo, let lostAt, !waitingReturn, !probeCoolingDown else { return }
         let since = Date().timeIntervalSince(lostAt)
         guard since >= 3, Date().timeIntervalSince(lastKickAt) >= 8 else { return }
         lastKickAt = Date()
@@ -1347,6 +1410,7 @@ final class PxcConnection: @unchecked Sendable {
         condition.unlock()
         previous?.close()
         log("\(dashboard) 视频通道断开（\(error?.localizedDescription ?? "对端关闭")），保留控制链路，等车机回连 10920")
+        enterSignalFastTier(reason: "视频通道断开")
         onVideoLost?()
     }
 
