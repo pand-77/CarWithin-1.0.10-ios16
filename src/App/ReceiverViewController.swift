@@ -56,7 +56,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lightLevel = 0
     private var restartingAutomatically = false
     private var pendingRestartReason: String?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
     private let controlBar = UIStackView()
@@ -1601,15 +1600,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 锁屏/退到后台只剩静音保活一条命：start() 在已运行时就是一次主动抢回，
         // 不等两秒轮询。本地解码必须继续，一旦停掉接收端就不再消费视频流，车机几十秒内就卡住。
         if keepAliveSwitch.isOn { keepAlive.start() }
-        // 按 mini-1.5：退后台不弹小窗，停本地预览喂帧，静音保活维持会话。
-        receiver.setLocalVideoEnabled(false)
+        // 按 mini-1.5：退后台不弹小窗；本地解码不停（停了接收端不再消费
+        // 视频流，车机画面定格），静音保活维持会话。
         skippedLocalVideo = true
     }
     @objc private func becameActive() {
-        if backgroundTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            backgroundTaskID = .invalid
-        }
         refreshNetworkAddresses()
         refreshProjectionActivity()
         runPendingProjectionCommand()
@@ -1699,24 +1694,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         guard running else { return }
-        // 后台断言给静音保活抢回+直通切流留足时间；到期前续期并再抢一次保活。
-        if backgroundTaskID == .invalid {
-            backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "PandaKeepAlive") { [weak self] in
-                guard let self else { return }
-                if self.keepAliveSwitch.isOn { self.keepAlive.start() }
-                UIApplication.shared.endBackgroundTask(self.backgroundTaskID)
-                self.backgroundTaskID = .invalid
-                self.backgrounded()
-            }
-        }
-        // willResignActive may have failed to start it (e.g. the session was busy); try once more
-        // before deciding the session cannot survive in the background.
+        // 1.5 原实现没有 beginBackgroundTask 断言：前台已提前启动静音保活，
+        // willResignActive 已抢回音频会话，这里只做最后一次失败重试。
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
-        // 播放器此刻被中断暂停不等于保活没了：要求保活就留着等中断结束 revive，
-        // 不能因为瞬时 !isPlaying 把整个会话停掉。
         if canRunInBackground || keepAlive.wantsBackgroundAudio {
             log(CWL("App 已进入后台，静音保活在跑，CarPlay 继续运行"))
         } else {
+            // 保活真没跑起来就别硬撑后台：挂起后会话必死，干净停止。
             log(CWL("App 已进入后台且保活未运行，iOS 会挂起 App，已停止 CarPlay"))
             stop()
         }

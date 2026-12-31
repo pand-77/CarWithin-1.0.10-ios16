@@ -257,9 +257,9 @@ final class BackgroundKeepAlive {
         ]))
     }
 
-    /// 30 Hz 正弦、振幅约 -32 dBFS：人耳/车机喇叭基本听不见，但这是真实音频信号。
-    /// 旧版 ±1 LSB 近乎全零，1.48 日志实测进后台 2~16 秒 App 就被系统挂起
-    /// （媒体心跳停、DefunctConnection），系统把近零采样当无实际播放。
+    /// 1.5 原实现：±1 LSB 微抖动静音。纯 0 采样会被系统当空闲挂起，
+    /// ±1 LSB 是听不见但真实存在的信号；不要自改成正弦/改振幅，
+    /// 1.48 的 -32 dBFS 正弦版实测后台照样被挂起。
     private static let silentWAV: Data = {
         let rate: UInt32 = 44_100, samples = rate
         let dataBytes = samples * 2
@@ -270,8 +270,11 @@ final class BackgroundKeepAlive {
         wav.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
         wav.append(contentsOf: Array("data".utf8)); u32(dataBytes)
         var pcm = [UInt8](repeating: 0, count: Int(dataBytes))
+        // 确定性伪随机微抖动：每采样 ±1 LSB，不用真随机也保证非全零。
+        var seed: UInt32 = 0x2545F491
         for sample in 0..<Int(samples) {
-            let value = Int16(800.0 * sin(2.0 * Double.pi * 30.0 * Double(sample) / Double(rate)))
+            seed = seed &* 1664525 &+ 1013904223
+            let value: Int16 = (seed >> 31) == 0 ? 1 : -1
             pcm[sample * 2] = UInt8(truncatingIfNeeded: value)
             pcm[sample * 2 + 1] = UInt8(truncatingIfNeeded: value >> 8)
         }

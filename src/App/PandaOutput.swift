@@ -311,35 +311,12 @@ final class PandaOutput {
         /// 独立停帧看门狗：主循环会卡在 waitForH264Request（最长 10 秒），
         /// 靠它才能做到「CarPlay 一停数据就立刻整段重启」。
         private var stallWatchdog: DispatchSourceTimer?
-        private var appStateObservers: [NSObjectProtocol] = []
         private var stallReported = false
-        /// 编码器被系统回收（-12903）后置位：后台不再反复重建 VTCompressionSession，
-        /// 回到前台的下一帧才重建并强制关键帧。只在 encode 所在的 queue 上读写。
-        private var encoderNeedsRebuild = false
-        /// App 是否在前台：看门狗（主队列）每 0.5 秒刷新，encode（queue）读，统一走 lock。
-        private var appIsActive = true
-        /// 以下两个只在看门狗的主队列回调里读写：记录刚从后台/锁屏回来，
-        /// 回前台后给 5 秒宽限等 CarPlay 关键帧，宽限内不判定停帧。
-        private var appWasBackground = false
-        private var foregroundGraceUntil: Double = 0
-        /// 最近一次从 CarPlay 收到视频数据的时刻。
-        /// 看门狗必须看这个，不能看「解出来的画面」——后台/锁屏时 VideoToolbox 解码器会被收走
-        /// （-12903），画面解不出来但数据一直在来，按画面判定就会把好链路误杀，反复重启。
         private var lastDataUptime: Double = 0
         private var lastCodecFailure = -Double.infinity
         /// 后台/编码器被回收时用来保活的最后一帧：新帧编不出来就重发它，车机不会因为拉不到帧拆链路。
         private var lastGoodFrame: H264EncodedFrame?
         private var frozenNotice = false
-        /// 后台零转码直通队列：源 CarPlay H.264 原始访问单元（Annex-B）。
-        /// 后台/锁屏时 VideoToolbox 解码+编码都被系统回收（-12903），转码链路必然冻屏；
-        /// 源画布与车机同为 1024×496，直通原码流绕开编解码器，后台画面继续动。
-        private var rawQueue: [(data: Data, keyframe: Bool)] = []
-        private var passthroughNotice = false
-        private var passthroughPrimed = false
-        /// 源流最近的 SPS/PPS（append 在关键帧上吸收，lock 保护）：
-        /// 直通 priming 时拼到 IDR 前面，车机解码器才有参数可依。
-        private var rawParameterSets = VideoParameterSets(codec: .h264)
-        private var primingWaitLogged = false
         private var status = ""
         private let onReady: () -> Void
 
@@ -471,110 +448,15 @@ final class PandaOutput {
                             Thread.sleep(forTimeInterval: 0.1)
                             continue
                         }
-                        // 直通只看是否真后台。以前 encoderNeedsRebuild 也进直通，
-                        // 而该标记只在 encode() 重建时清除——前台被回收后永远直通、
-                        // 永不重建，自锁。现在前台 encoderNeedsRebuild 落到下面
-                        // encode 路径重建；后台才直通。
-                        var inBackground = !lock.withLock { appIsActive }
                         let arrival = queue.sync { latest == nil ? nil : latestArrival }
-                        // latest 为 nil（还没解出过画面就进后台）时后台直通照样要能进：
-                        // 直通送的是源原始帧，不依赖解码结果。
-                        if !inBackground, arrival == nil { Thread.sleep(forTimeInterval: 0.05); continue }
+                        guard let arrival else { Thread.sleep(forTimeInterval: 0.05); continue }
                         let forceKey = link.takeForceKeyframe()
-                        // 纯请求驱动：车机拉一帧才发一帧，不再自己按 1/fps 卡时间戳。
                         do {
                             try link.waitForH264Request()
                         } catch TailingError.timeout {
-                            // 车机切回自己的页面、暂时不拉帧，不是故障：保持心跳等它回来，
-                            // 不拆链路、不重连，否则就是用户看到的「过一会卡住、然后断连」。
                             continue
                         }
                         if !link.hasVideoChannel() { continue }
-                        // 等拉帧最长 10 秒，期间前后台可能已切换，按现在的状态判。
-                        inBackground = !lock.withLock { appIsActive }
-                        // 后台/锁屏：零转码直通源 H.264，不走解码+编码。
-                        if inBackground {
-                            if !passthroughNotice {
-                                // 切流必须从带 SPS/PPS 的关键帧开始，否则车机解码器参数对不上会花屏/冻屏。
-                                passthroughNotice = true
-                                passthroughPrimed = false
-                                primingWaitLogged = false
-                                lock.withLock { rawQueue.removeAll() }
-                                requestKeyframe()
-                                onLog("\(profile.label)后台零转码直通源 H.264（绕开被系统回收的编解码器），等关键帧切流")
-                            } else if forceKey {
-                                // 车机在直通中主动要关键帧（解码器已重置）：重置 priming、
-                                // 清积压、向源头要 IDR，下一帧带 SPS/PPS 重新切流，
-                                // 不能继续送依赖旧参考帧的 P 帧。
-                                passthroughPrimed = false
-                                primingWaitLogged = false
-                                lock.withLock { rawQueue.removeAll() }
-                                requestKeyframe()
-                                onLog("\(profile.label)直通中车机请求关键帧：重置 priming，等源 IDR 带参数集重切")
-                            }
-                            var droppedBacklog = false
-                            let raw: (data: Data, keyframe: Bool)? = lock.withLock {
-                                guard !rawQueue.isEmpty else { return nil }
-                                // 积压丢旧：拉帧慢于源帧率时队列只会越积越旧，
-                                // 跳到最新关键帧（IDR 可独立解），延迟回到一帧内。
-                                if rawQueue.count > 45 {
-                                    if let idx = rawQueue.lastIndex(where: { $0.keyframe }), idx > 0 {
-                                        rawQueue.removeFirst(idx)
-                                        passthroughPrimed = false
-                                    } else if rawQueue.count > 90 {
-                                        // 没有可用关键帧的积压全是依赖帧，留着也解不了。
-                                        rawQueue.removeAll()
-                                        passthroughPrimed = false
-                                        droppedBacklog = true
-                                        return nil
-                                    }
-                                }
-                                if !passthroughPrimed {
-                                    guard let idx = rawQueue.firstIndex(where: { $0.keyframe }) else {
-                                        rawQueue.removeAll(); return nil
-                                    }
-                                    rawQueue.removeFirst(idx)
-                                }
-                                return rawQueue.removeFirst()
-                            }
-                            if droppedBacklog { requestKeyframe() }
-                            if let raw {
-                                // priming 第一帧拼 SPS/PPS 参数集；参数集凑不齐就等
-                                // 下一个带参数集的 IDR，不把裸 IDR 喂给没参数的解码器。
-                                let payload = passthroughPrimed ? raw.data : primedPayload(raw.data)
-                                guard let payload else {
-                                    if !primingWaitLogged {
-                                        primingWaitLogged = true
-                                        onLog("\(profile.label)直通 priming 缺 SPS/PPS，等源头带参数集的关键帧")
-                                    }
-                                    requestKeyframe()
-                                    Thread.sleep(forTimeInterval: 0.05)
-                                    continue
-                                }
-                                passthroughPrimed = true
-                                primingWaitLogged = false
-                                try link.sendH264(payload, dropIfBusy: link.isPushMode())
-                                lastSentUptime = ProcessInfo.processInfo.systemUptime
-                                first = false
-                                continue
-                            }
-                            // priming/等帧期间绝不混送转码冻结帧：两条流参数集不同，
-                            // 混送会把车机解码器打花且 priming 状态对不上。宁可这一拉
-                            // 不答、等源 IDR（车机下一次拉帧再送）。
-                            Thread.sleep(forTimeInterval: 0.05)
-                            continue
-                        }
-                        if passthroughNotice {
-                            passthroughNotice = false
-                            passthroughPrimed = false
-                            lock.withLock { rawQueue.removeAll() }
-                            // 退出直通强制编码 IDR：车机解码器还停在源流参数上，
-                            // 转码第一帧必须是带新参数集的关键帧，不能是 P 帧。
-                            first = true
-                            requestKeyframe()
-                            onLog("\(profile.label)回到前台：退出直通，恢复转码并强制编码 IDR")
-                        }
-                        guard let arrival else { Thread.sleep(forTimeInterval: 0.05); continue }
                         // 等拉帧期间 latest 一直在更新，帧龄必须按等待结束后的最新帧算，
                         // 否则通道断开几秒的等待会被误报成帧积压（日志峰值 8 秒即此）。
                         var freshArrival = queue.sync { latest == nil ? nil : latestArrival }
@@ -617,7 +499,7 @@ final class PandaOutput {
                                 // 回到桌面/后台时 VideoToolbox 会被系统收走（-12903），编不出新帧。
                                 // 这时继续重发最后一帧：画面冻结，但车机拉得到帧，不会拆 10920/10921 链路。
                                 if !frozenNotice {
-                                    onLog("\(profile.label)后台编不出新帧，改为重发上一帧保持投屏（画面暂时冻结）")
+                                    onLog("\(profile.label)编码器重建中暂无新帧，重发上一帧保持链路（1 秒内恢复出画）")
                                     frozenNotice = true
                                 }
                                 try link.sendH264(frozen.data, dropIfBusy: link.isPushMode())
@@ -686,40 +568,15 @@ final class PandaOutput {
             return value + pad
         }
 
-        /// priming 载荷：IDR 前拼齐缺失的 SPS/PPS。帧里已带的不重复拼；
-        /// 本地也没存到参数集时返回 nil，调用方等下一个关键帧。
-        private func primedPayload(_ data: Data) -> Data? {
-            let sets = lock.withLock { rawParameterSets }
-            // 按 Annex-B 结构解析判有无参数集，不能在载荷里搜起始码字节
-            // （slice 数据里会出现假起始码，误判已带 SPS 就不拼了）。
-            guard let units = try? AnnexB.units(in: data) else { return nil }
-            let hasSPS = units.contains { VideoCodec.h264.parameterSet($0) == .sps }
-            let hasPPS = units.contains { VideoCodec.h264.parameterSet($0) == .pps }
-            var prefix = Data()
-            if !hasSPS {
-                guard let sps = sets.sps else { return nil }
-                prefix.append(contentsOf: [0, 0, 0, 1]); prefix.append(sps)
-            }
-            if !hasPPS {
-                guard let pps = sets.pps else { return nil }
-                prefix.append(contentsOf: [0, 0, 0, 1]); prefix.append(pps)
-            }
-            return prefix.isEmpty ? data : prefix + data
-        }
-
         func cancel() { lock.withLock { cancelled = true }; link.close() }
 
         func append(_ data: Data, keyframe: Bool) {
-            // 关键帧上吸收 SPS/PPS 供直通 priming 拼接。后台跳过 decode 后
-            // parameters 不再更新，这份必须在 append 独立维护。
-            if keyframe, let units = try? AnnexB.units(in: data) {
-                lock.withLock { for unit in units { rawParameterSets.absorb(unit) } }
-            }
+            // 后台本地解码绝不能停：解码停了 latest 就不再更新，编码器重建好
+            // 也没新画面可编，车机只能定格。不分前后台一律解码。
+            let now = ProcessInfo.processInfo.systemUptime
             let (accepted, needsKeyframe) = lock.withLock {
                 guard !cancelled, acceptingFrames else { return (false, false) }
-                // 后台跳过 decode：解码器已被系统回收，排队只会积压、触发
-                // skipping 丢帧，还和直通抢 CPU。源帧走 rawQueue 直通即可。
-                guard appIsActive else { return (false, false) }
+                lastDataUptime = now
                 if queued >= 6 {
                     let request = !skipping
                     skipping = true
@@ -731,27 +588,6 @@ final class PandaOutput {
                 return (true, false)
             }
             if needsKeyframe { requestKeyframe() }
-            // 直通队列独立于解码积压：后台解码器失效时 queued 会满、skipping 丢帧，
-            // 若 raw 也跟着丢，后台直通就没帧可送。先入直通队列再判解码接受。
-            let now = ProcessInfo.processInfo.systemUptime
-            var droppedBacklog = false
-            lock.withLock {
-                guard !cancelled, acceptingFrames else { return }
-                lastDataUptime = now
-                rawQueue.append((data, keyframe))
-                // raw 积压丢旧：超过约 1.5 秒就跳到最新关键帧，别让延迟
-                // 一路积到几秒；没有关键帧可跳且积压过深时整队丢弃要 IDR。
-                // （旧逻辑 >90 先命中第一分支，>180 分支永远走不到。）
-                if rawQueue.count > 45 {
-                    if let idx = rawQueue.lastIndex(where: { $0.keyframe }), idx > 0 {
-                        rawQueue.removeFirst(idx)
-                    } else if rawQueue.count > 90 {
-                        rawQueue.removeAll()
-                        droppedBacklog = true
-                    }
-                }
-            }
-            if droppedBacklog { requestKeyframe() }
             guard accepted else { return }
             queue.async { [self] in
                 autoreleasepool {
@@ -820,9 +656,8 @@ final class PandaOutput {
         }
 
         private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
-            // -12903 后编码器已标记失效：后台重建 VTCompressionSession 只会再次被系统
-            // 收回（日志里反复失败），先返回 nil 走冻结帧保链路；回前台后下一帧再重建。
-            if encoderNeedsRebuild, !lock.withLock({ appIsActive }) { return nil }
+            // 编码器失效不分前后台原地自愈：作废后按 0.5 秒限频重建并强制
+            // 关键帧（lastCodecFailure 限频），调用方短重试到出帧再发。
             do {
                 if encoder == nil {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
@@ -832,10 +667,6 @@ final class PandaOutput {
                         self.lock.withLock { self.encoded = result }
                     }
                     lastKeyframe = -.infinity
-                    if encoderNeedsRebuild {
-                        encoderNeedsRebuild = false
-                        onLog("\(profile.label)编码器已在前台重建（-12903 恢复），本帧强制关键帧")
-                    }
                 }
                 guard let encoder else { return nil }
                 let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
@@ -856,11 +687,12 @@ final class PandaOutput {
             } catch H264EncoderError.frameDropped {
                 return nil
             } catch {
-                // -12903 = 系统在后台/锁屏收回了编码资源：标记失效而不是立刻重建，
-                // 等回前台下一帧再建新 VTCompressionSession（见 encode 开头）。
-                if (error as? H264EncoderError)?.osStatus == -12903, !encoderNeedsRebuild {
-                    encoderNeedsRebuild = true
-                    onLog("\(profile.label)编码器被系统回收（-12903），已标记失效：后台不重建，回前台后重建并强制关键帧")
+                // -12903 = 系统收回编码资源：不分前后台立刻作废，下一轮短重试
+                // 按 0.5 秒限频原地重建 VTCompressionSession 并强制关键帧，
+                // 1 秒内恢复出画；绝不「等回前台」死等（人退后台后一直在
+                // 车机上操作，根本不会回手机前台）。
+                if (error as? H264EncoderError)?.osStatus == -12903 {
+                    onLog("\(profile.label)编码器被系统回收（-12903），原地重建并强制关键帧")
                 }
                 encoder?.invalidate()
                 encoder = nil
@@ -962,63 +794,20 @@ final class PandaOutput {
             }
         }
 
-        /// 停帧看门狗：前台时 CarPlay 6 秒没有送来任何画面数据才判定这条流死了，
-        /// 立刻通知上层「关掉 CarPlay 再打开」，不再等主循环从 10 秒拉帧等待里醒过来。
-        /// 后台/锁屏时 iOS 本来就会收回 CarPlay 画面资源（modesChanged）停送画面，
-        /// 这时重启只会在后台再次停送、死循环（日志里 12 次），所以后台一律不判定、
-        /// 不重启；回到前台先请求关键帧并给 5 秒宽限，宽限后仍无画面才判定。
+        /// 停帧看门狗：不分前后台，CarPlay 6 秒没有送来任何画面数据才判定
+        /// 这条流死了，通知上层整段重启。进后台不暂停判定——暂停只会让
+        /// 冻屏无人处理、车机定格到人回手机前台为止。
         private func startStallWatchdog() {
             stopStallWatchdog()
-            // 前后台切换即时更新直通判定并预请求关键帧，不等 0.5 秒轮询：
-            // 1.48 日志第一次进后台直通日志都没出现就冻住，切换太慢。
-            let center = NotificationCenter.default
-            appStateObservers = [
-                center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
-                    guard let self else { return }
-                    self.lock.withLock { self.appIsActive = false; self.rawQueue.removeAll() }
-                    self.requestKeyframe()
-                },
-                center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
-                    guard let self else { return }
-                    self.lock.withLock { self.appIsActive = true }
-                    self.requestKeyframe()
-                }
-            ]
             let timer = DispatchSource.makeTimerSource(queue: .main)
             timer.schedule(deadline: .now() + 1, repeating: 0.5)
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 guard self.mediaReady, self.active else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                let state = UIApplication.shared.applicationState
-                // .inactive（控制中心、来电横幅、切换器预览）不当后台：
-                // 编解码器这时还没被回收，按后台切直通只会来回抖动切流。
-                self.lock.withLock { self.appIsActive = state != .background }
-                // 后台/锁屏：iOS 收回画面资源停送是预期行为，看门狗暂停判定、不重启，
-                // 静音保活维持会话即可；重启在后台起不来新画面，只会死循环。
-                guard state != .background else {
-                    if !self.appWasBackground {
-                        self.appWasBackground = true
-                        self.onLog("\(self.profile.label)App 进入后台/锁屏：停帧看门狗暂停，不重启 CarPlay，等回前台")
-                    }
-                    self.foregroundGraceUntil = 0
-                    return
-                }
-                if self.appWasBackground {
-                    self.appWasBackground = false
-                    self.foregroundGraceUntil = now + 5
-                    self.requestKeyframe()
-                    self.onLog("\(self.profile.label)App 回到前台：已请求关键帧，停帧看门狗宽限 5 秒再判定")
-                }
-                if now < self.foregroundGraceUntil { return }
-                // 车机在倒车/切屏时会自己停拉帧，这时候画面本来就不动，不能算断。
-                // （倒车 4113 恢复逻辑在 PxcConnection，保持不变。）
                 if self.link.isReversing() { return }
                 let (arrival, data) = self.lock.withLock { (self.latestArrival, self.lastDataUptime) }
                 let last = max(data, arrival)
-                // Siri / 导航接管期间源头停帧十几秒是正常的（导航播报、Siri 在等结果），
-                // 这时候重启等于自己把整条会话掐了。这期间把阈值放到 60 秒，
-                // 冻结帧照旧重发，链路不断就行。平时前台 6 秒。
                 let limit: TimeInterval = MediaPressureGuard.shared.isUnderPressure ? 60.0 : 6.0
                 guard last > 0, now - last > limit else { return }
                 let stalled = self.lock.withLock { () -> Bool in
@@ -1044,15 +833,11 @@ final class PandaOutput {
         private func stopStallWatchdog() {
             stallWatchdog?.cancel()
             stallWatchdog = nil
-            appStateObservers.forEach(NotificationCenter.default.removeObserver)
-            appStateObservers = []
         }
 
         func close() {
             stopStallWatchdog()
-            lock.withLock { acceptingFrames = false; rawQueue.removeAll() }
-            passthroughNotice = false
-            passthroughPrimed = false
+            lock.withLock { acceptingFrames = false }
             link.close()
             decoder?.invalidate()
             decoder = nil
