@@ -1475,7 +1475,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let address, address != initialAddress || lostAddress, stableSamples >= 3,
                       self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
                 self.networkRestartCount += 1
-                self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
+                // 所有自动重启统一带原因日志：这条启动期网络重启也不能例外，
+                // 否则日志里会出现无原因整段重启、无法定位触发者。
+                self.log(CWL("自动重启 CarPlay：启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接"))
                 self.stop(keepVehicleNavigation: true)
                 self.restartingAutomatically = true
                 self.lastToggleAt = 0
