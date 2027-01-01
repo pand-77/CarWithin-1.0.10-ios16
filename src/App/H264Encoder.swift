@@ -229,6 +229,19 @@ enum H264EncoderError: LocalizedError {
     case frameDropped
     case invalidated
 
+    var osStatus: OSStatus? {
+        switch self {
+        case .create(let code), .prepare(let code), .encode(let code),
+             .compression(let code), .blockCopy(let code):
+            return code
+        case .property(_, let code):
+            return code
+        case .missingSampleBuffer, .missingBlockBuffer, .missingParameterSets,
+             .frameDropped, .invalidated:
+            return nil
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .frameDropped: CWL("编码器丢弃了一帧")
