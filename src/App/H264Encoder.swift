@@ -101,9 +101,6 @@ private let h264CompressionCallback: VTCompressionOutputCallback = { reference, 
 
 final class H264Encoder {
     private var session: VTCompressionSession?
-    /// 提交帧被系统以 -12903 拒绝（后台/锁屏收回编码资源）后置位：
-    /// 这个 VTCompressionSession 已失效，不再往里提交，由上层回前台后整体重建。
-    private(set) var needsRebuild = false
     private let callbackBox = H264CallbackBox()
     private let fps: Int
     /// 高像素密度车机（2048×968 的 2 倍屏）文字边缘对量化更敏感；打开后不再让编码器优先速度。
@@ -183,7 +180,7 @@ final class H264Encoder {
     deinit { invalidate() }
 
     func encode(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime, forceKeyframe: Bool) throws {
-        guard !needsRebuild, let session else { throw H264EncoderError.invalidated }
+        guard let session else { throw H264EncoderError.invalidated }
         var flags = VTEncodeInfoFlags()
         let properties: CFDictionary? = forceKeyframe
             ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
@@ -197,7 +194,6 @@ final class H264Encoder {
             sourceFrameRefcon: nil,
             infoFlagsOut: &flags
         )
-        if status == -12903 { needsRebuild = true }
         guard status == noErr else { throw H264EncoderError.encode(status) }
     }
 
@@ -232,20 +228,6 @@ enum H264EncoderError: LocalizedError {
     case missingParameterSets
     case frameDropped
     case invalidated
-
-    /// 底层 OSStatus（没有的为 nil），上层据此识别 -12903 这类系统回收编码资源。
-    var osStatus: OSStatus? {
-        switch self {
-        case .create(let code), .prepare(let code), .encode(let code),
-             .compression(let code), .blockCopy(let code):
-            return code
-        case .property(_, let code):
-            return code
-        case .missingSampleBuffer, .missingBlockBuffer, .missingParameterSets,
-             .frameDropped, .invalidated:
-            return nil
-        }
-    }
 
     var errorDescription: String? {
         switch self {

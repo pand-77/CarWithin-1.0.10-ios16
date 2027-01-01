@@ -1,74 +1,10 @@
-import AVFoundation
-import CoreImage
+import Darwin
 import Foundation
-import UIKit
 import VideoToolbox
 
-/// Siri / 系统导航会把音频会话接管走：编码器被系统收掉（-12903）、音频路由抖动、
-/// CarPlay 源头停帧能拖 40 秒才被拆会话。这里一发现音频被接管就先自己降档
-/// （10 fps / 800 kbps），把编码余量让出来，尽量别被整条掐断。
-final class MediaPressureGuard {
-    static let shared = MediaPressureGuard()
-    private let lock = NSLock()
-    private var until: Double = 0
-    private var fps: Int = 0
-    private var observers: [NSObjectProtocol] = []
-    private var onLog: ((String) -> Void)?
-
-    func start(log: ((String) -> Void)? = nil) {
-        if let log { onLog = log }
-        guard observers.isEmpty else { return }
-        let center = NotificationCenter.default
-        observers = [
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
-                let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
-                // 只有「分类变化」才代表 Siri/导航真正接管了音频；
-                // 车机蓝牙 A2DP 上下线也会发路由变化，那种不能降画质（否则画面忽糊忽清）。
-                guard reason == .categoryChange else { return }
-                self?.hold(30, fps: 12, reason: "音频被系统接管（Siri/导航）")
-            },
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-                self?.hold(60, fps: 10, reason: "音频被系统打断")
-            }
-        ]
-    }
-
-    var isUnderPressure: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return ProcessInfo.processInfo.systemUptime < until
-    }
-
-    /// 保护期该按多少帧送（0 表示不在保护期）。导航接管 12 fps，音频被整个打断 10 fps。
-    var pressureFPS: Int {
-        lock.lock(); defer { lock.unlock() }
-        switch ProcessInfo.processInfo.thermalState {
-        case .critical: return 15
-        case .serious: return 20
-        default: break
-        }
-        return ProcessInfo.processInfo.systemUptime < until ? fps : 0
-    }
-
-    func hold(_ seconds: Double, fps newFPS: Int, reason: String) {
-        lock.lock()
-        let now = ProcessInfo.processInfo.systemUptime
-        let already = now < until
-        // 已经在保护期里就取更保守的那档（导航播报中途被完全打断 → 掉到 10 fps）。
-        let effective = already ? min(fps, newFPS) : newFPS
-        fps = effective
-        until = max(until, now + seconds)
-        lock.unlock()
-        guard !already else { return }
-        onLog?("检测到\(reason)：先降到 \(effective) fps / 800 kbps 保画面，稍后自动回升")
-    }
-}
-
 /// 熊猫仪表（HUName 形如 CFMOTO-xxxxxx）的输出规格。
-/// 仪表原生像素：5 寸 800×386，6.2 寸 1024×515；H.264 4:2:0 要求偶数，
-/// 1024×515 按 1024×516 编码，协议里回给仪表的就是实际编码尺寸。
+/// 熊猫 MINI 按 1.5 编码 1024×496（面板上报 1024×500，协商对齐为 496），
+/// 协议里回给车机的就是实际编码尺寸，不补齐到 512。
 struct PandaProfile: Equatable {
     let width: Int
     let height: Int
@@ -77,13 +13,13 @@ struct PandaProfile: Equatable {
     let label: String
 
     static let fiveInch = PandaProfile(width: 800, height: 386, fps: 30, bitrate: 3_500_000, label: "熊猫 5 寸")
-    static let sixInch = PandaProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")
+    static let sixInch = PandaProfile(width: 1024, height: 496, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")
 
     var encodeWidth: Int { width - width % 2 }
     var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
     var title: String { "\(width)×\(height)" }
 
-    /// 仪表在 PXC 媒体配置里报的尺寸按 16 对齐（800×386 → 800×384，1024×515 → 1024×512）。
+    /// 仪表在 PXC 媒体配置里报的尺寸按 16 对齐向下取（1024×500 → 1024×496）。
     var pxcWidth: Int { width & ~0xF }
     var pxcHeight: Int { height & ~0xF }
 }
@@ -127,6 +63,7 @@ final class PandaOutput {
     private var savedTargets: [String] = ["192.168.0.1"]
     private var savedPhone: TailingPhoneInfo?
     private var savedProfile: PandaProfile = .sixInch
+    private var savedEncodeProfile: PandaEncodeProfile = .baseline
     private var savedState: ((String) -> Void)?
     private var savedLog: ((String) -> Void)?
     private var savedTouch: ((Int, Double, Double, Bool) -> Void)?
@@ -141,6 +78,7 @@ final class PandaOutput {
     deinit { stop() }
 
     func start(localAddress: String, targetAddresses: [String], phone: TailingPhoneInfo, profile: PandaProfile,
+               encodeProfile: PandaEncodeProfile = .baseline,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                onInput: ((PandaInputEvent) -> Void)? = nil,
                onCarTouch: ((Int, Double, Double, Bool) -> Void)? = nil,
@@ -151,6 +89,7 @@ final class PandaOutput {
         savedTargets = targetAddresses
         savedPhone = phone
         savedProfile = profile
+        savedEncodeProfile = encodeProfile
         savedState = onState
         savedLog = onLog
         savedInput = onInput
@@ -158,16 +97,13 @@ final class PandaOutput {
         savedKeyframe = requestKeyframe
         savedStallRestart = onStallRestart
         wantsRun = true
-        // 压力保护的观察者必须真的装上：以前 start() 从没人调用，
-        // pressureFPS 永远靠热状态、Siri/导航接管降档从未生效。
-        MediaPressureGuard.shared.start(log: onLog)
         begin()
     }
 
     private func begin() {
         guard wantsRun, let phone = savedPhone else { return }
         let next = Session(queue: queue, localAddress: savedLocal, targetAddresses: savedTargets,
-                           phone: phone, profile: savedProfile,
+                           phone: phone, profile: savedProfile, encodeProfile: savedEncodeProfile,
                            onState: savedState ?? { _ in }, onLog: savedLog ?? { _ in },
                            onCarTouch: savedTouch,
                            onInput: savedInput,
@@ -260,6 +196,7 @@ final class PandaOutput {
         let requestKeyframe: () -> Void
         let onFailure: () -> Void
         private let stallRestart: ((String) -> Void)?
+        private let encodeProfile: PandaEncodeProfile
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -274,8 +211,7 @@ final class PandaOutput {
         /// 已经和车机谈成媒体通道（说明画面真的拉开过）。
         /// 只有这种「本来好好的、突然断了」才值得整段重启；压根没连上就重启只会空转。
         private var mediaReady = false
-        /// 车机真正显示的高度（协商结果，这台 1.2 车机是 498）。
-        /// 编码高度会补到 16 的整数倍，多出来的行留在最下面、不在可视区里。
+        /// 车机真正显示的高度（协商结果，熊猫 MINI 是 496，与编码高度一致）。
         private var displayHeight = 0
         private var encodeFPS: Int
         private var encodeBitrate: Int
@@ -296,17 +232,8 @@ final class PandaOutput {
         private var decodedAt: Double = 0
         private var decodedGaps: [Double] = []
         private var decodedCount = 0
-        // 原来用软件渲染（useSoftwareRenderer）在 30 帧下直接把内存和 CPU 顶满，改成 GPU 渲染。
-        private lazy var compositor = CIContext(options: [.cacheIntermediates: false])
-        private var scalerPool: CVPixelBufferPool?
-        /// 只在第一次适配时打一条「CarPlay 画面尺寸 → 编码尺寸」，用来核对 iOS 16/17 底部溢出。
-        private var loggedFit = false
-        private var scalerPoolKey = ""
+        private let canvas = InstrumentVideoCanvas()
         private var lastKeyframe = -Double.infinity
-        /// 正常码率（降档前的值），保护期结束后要能还原
-        private var normalBitrate = 3_500_000
-        private var inPressure = false
-    private var inPressureFPS = 0
         private var lastSentUptime: Double = 0
         /// 独立停帧看门狗：主循环会卡在 waitForH264Request（最长 10 秒），
         /// 靠它才能做到「CarPlay 一停数据就立刻整段重启」。
@@ -324,7 +251,7 @@ final class PandaOutput {
         private let onReady: () -> Void
 
         init(queue: DispatchQueue, localAddress: String, targetAddresses: [String], phone: TailingPhoneInfo,
-             profile: PandaProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             profile: PandaProfile, encodeProfile: PandaEncodeProfile = .baseline, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              onCarTouch: ((Int, Double, Double, Bool) -> Void)?,
              onInput: ((PandaInputEvent) -> Void)?,
              onFailure: @escaping () -> Void,
@@ -332,6 +259,7 @@ final class PandaOutput {
              onStallRestart: ((String) -> Void)? = nil,
              requestKeyframe: @escaping () -> Void) {
             self.stallRestart = onStallRestart
+            self.encodeProfile = encodeProfile
             self.queue = queue
             self.profile = profile
             self.encodeWidth = profile.pxcWidth
@@ -383,24 +311,21 @@ final class PandaOutput {
                     }
                     guard active else { return }
                     onReady()
-                    // 车机把整幅编码画面（512 行）都铺进它的可视区。所以只有一个办法能「整屏铺满
-                    // 又不出补丁带」：编码高度按 16 补齐（500→512），并且把画面整幅拉满 512 行，
-                    // 每一行都是真实像素——不再留 12 行补边，也不再拿最后一行去延展（那就是「修补带」）。
-                    // 代价是纵向被拉伸 2.4%，肉眼基本看不出。
+                    // 画面按 1.5：编码 1024×496。PXC/ECP 协商回的尺寸已是
+                    // 1024×496（面板报 500，按 16 对齐向下取 496），编码直接用
+                    // 协商尺寸，不再向上补齐到 512——补齐会把 496 行纵向拉伸
+                    // 重采样，画面发糊，也和回给车机的 496 对不上。
                     let size = link.mediaSize
                     encodeWidth = Self.even(size.width)
-                    encodeHeight = Self.padded16(size.height)
+                    encodeHeight = Self.even(size.height)
                     displayHeight = encodeHeight
                     encodeFPS = min(max(15, size.fps), 30)
-                    // 清晰度优先：原来按 0.09 bit/pixel 算出来只有 1.5 Mbps（1024×498@30 约 0.098
-                    // bit/像素），静态够用，一滑动整屏都在动就会严重糊一下。现在给到 0.22 bit/pixel，
-                    // 下限 3.5 Mbps，上限仍取 profile 码率（车机自己报过 4 Mbps，吃得下）。
-                    let budget = Int(Double(encodeWidth * encodeHeight) * Double(encodeFPS) * 0.22)
-                    encodeBitrate = min(profile.bitrate, max(3_500_000, budget))
-                    normalBitrate = encodeBitrate
+                    // 画质按 1.5：直接用设置里的码率（默认 6 Mbit/s），
+                    // 不再按 0.22 bit/pixel 算出 3.5 Mbit/s 封顶——那正是画面发糊的主因。
+                    encodeBitrate = profile.bitrate
                     mediaReady = true
                     startStallWatchdog()
-                    onLog("\(profile.label)自适应画面：编码 \(encodeWidth)×\(encodeHeight)@\(encodeFPS) 码率 \(encodeBitrate / 1000) kbps（车机协商 \(size.width)×\(size.height)@\(size.fps)，整幅铺满 \(encodeHeight) 行，无补边）")
+                    onLog("\(profile.label)自适应画面：编码 \(encodeWidth)×\(encodeHeight)@\(encodeFPS) 码率 \(encodeBitrate / 1000) kbps（车机协商 \(size.width)×\(size.height)@\(size.fps)，按 1.5 编码 1024×496，不补齐不拉伸）")
                     report("仪表已连接，等待 CarPlay 画面…")
                     var first = true
                     // 177 试过「没有新帧就空答」，车机直接黑屏：它每次拉帧收到空就停解码。
@@ -411,31 +336,6 @@ final class PandaOutput {
                     var sentCount = 0
                     while active {
                         try link.checkHealth()
-                        // 一被系统接管音频（Siri、导航播报）就先把画质降下来：等编码器被收干
-                        // （-12903）就来不及了，那时只能眼睁睁看着它卡 40 秒再断。
-                        let pressureFPS = MediaPressureGuard.shared.pressureFPS
-                        let pressure = pressureFPS > 0
-                        if pressure != inPressure || (pressure && pressureFPS != inPressureFPS) {
-                            let switched = pressure && inPressure && pressureFPS != inPressureFPS
-                            inPressure = pressure
-                            inPressureFPS = pressureFPS
-                            lock.withLock {
-                                encoder = nil
-                                lastKeyframe = -Double.infinity
-                            }
-                            encodeBitrate = pressure ? min(normalBitrate, 800_000) : normalBitrate
-                            if switched {
-                                onLog("\(profile.label)保护档调整：\(encodeWidth)×\(encodeHeight)@\(pressureFPS) 码率 \(encodeBitrate / 1000) kbps")
-                            }
-                            onLog(pressure
-                                ? "\(profile.label)进入低画质保护：\(encodeWidth)×\(encodeHeight)@\(pressureFPS) 码率 \(encodeBitrate / 1000) kbps（Siri 说完自动回升）"
-                                : "\(profile.label)低画质保护结束：回到 \(encodeWidth)×\(encodeHeight)@\(encodeFPS) 码率 \(encodeBitrate / 1000) kbps")
-                        }
-                        // 保护期按档位帧率送帧（导航 12 fps / 被打断 10 fps），编码器压力小得多，就不容易被系统掐掉。
-                        if pressure, ProcessInfo.processInfo.systemUptime - lastSentUptime < 1.0 / Double(max(pressureFPS, 1)) - 0.002 {
-                            Thread.sleep(forTimeInterval: 0.02)
-                            continue
-                        }
                         // 倒车回来车机一直不拉帧（画面卡在后视/自己的界面）：推帧没用，抛错交给上层整段重开。
                         if link.stalledAfterReverseReturn, !link.isReversing() {
                             throw TailingError.timeout("倒车回来车机一直不拉帧")
@@ -557,18 +457,11 @@ final class PandaOutput {
 
         private var active: Bool { lock.withLock { !cancelled } }
 
-        /// 向上补到 16 的整数倍（H.264 整宏块），只补不满 3% 的那点零头；差值大就原样返回。
-        /// H.264 4:2:0 只要宽高是偶数。
+        /// H.264 4:2:0 只要宽高是偶数；1024×496 本身就是偶数，
+        /// 不做 16 补齐（496→512 会纵向拉伸重采样，画面发糊）。
         static func even(_ value: Int) -> Int {
             guard value > 0 else { return value }
             return value - value % 2
-        }
-
-        /// 高度按 16 补齐（500→512）：补齐后整幅拉满，每行都是真实像素，不留补边带。
-        static func padded16(_ value: Int) -> Int {
-            guard value > 0 else { return value }
-            let pad = (16 - value % 16) % 16
-            return value + pad
         }
 
         func cancel() { lock.withLock { cancelled = true }; link.close() }
@@ -664,8 +557,13 @@ final class PandaOutput {
             do {
                 if encoder == nil {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
+                    // 画质按 1.5：优先画质而非编码速度，档位跟设置走（Baseline/Main）。
                     encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
-                                              fps: encodeFPS, bitrate: encodeBitrate) { [weak self] result in
+                                              fps: encodeFPS, bitrate: encodeBitrate,
+                                              prioritizeQuality: true,
+                                              profileLevel: encodeProfile == .main
+                                                  ? kVTProfileLevel_H264_Main_AutoLevel
+                                                  : kVTProfileLevel_H264_Baseline_AutoLevel) { [weak self] result in
                         guard let self else { return }
                         self.lock.withLock { self.encoded = result }
                     }
@@ -724,80 +622,12 @@ final class PandaOutput {
             lastCodecFailure = ProcessInfo.processInfo.systemUptime
         }
 
-        /// 复用一块缩放用缓冲：原来每帧都新建 2MB 的 IOSurface，30 帧下来就是每秒 60MB 的分配，
-        /// 内存峰值被顶到几 GB，App 直接被系统当内存超限杀掉（日志里连停止原因都没有）。
-        private func pooledScaledBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
-            let key = "\(width)x\(height)"
-            if scalerPool == nil || scalerPoolKey != key {
-                let attributes: [CFString: Any] = [
-                    kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-                    kCVPixelBufferWidthKey: width,
-                    kCVPixelBufferHeightKey: height,
-                    kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-                    kCVPixelBufferMetalCompatibilityKey: true,
-                    kCVPixelBufferPoolMinimumBufferCountKey: 3
-                ]
-                var pool: CVPixelBufferPool?
-                let made = CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
-                guard made == kCVReturnSuccess, let pool else {
-                    throw ConfigurationError("无法创建\(profile.label)画面缓冲池（\(made)）")
-                }
-                scalerPool = pool
-                scalerPoolKey = key
-            }
-            var buffer: CVPixelBuffer?
-            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, scalerPool!, &buffer)
-            guard status == kCVReturnSuccess, let buffer else {
-                throw ConfigurationError("无法从缓冲池取\(profile.label)画面（\(status)）")
-            }
-            return buffer
-        }
-
+        /// 缩放按 1.5：InstrumentVideoCanvas 软件渲染（useSoftwareRenderer），
+        /// 后台不碰 GPU；不再用最近邻行拷贝（那会让文字边缘发糊/锯齿）。
         private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
-            let width = encodeWidth, height = encodeHeight
-            if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-            let buffer = try pooledScaledBuffer(width: width, height: height)
-            let source = CIImage(cvPixelBuffer: image)
-            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            // 车机按像素 1:1 显示，只露出协商尺寸那么多行（这台 1.2 车机是 1024×498）。
-            // 之前把画面整幅拉满 512 行，超出 498 的那 14 行被车机裁掉，
-            // 于是 CarPlay 底部那一截界面就跑到屏幕外面去了（用户说的「下面超出画面」）。
-            //
-            // 现在的做法：画面只在 498 行里排版，然后顶到第 0 行；编码多出来的十几行留在最下面，
-            // 用最后一行像素延展填满——它们在车机可视区之外，看不到，也不会把内容挤出去。
-            // 横向铺满编码宽度（最多 1% 的拉伸，肉眼看不出来），避免右侧出现缝。
-            let shownHeight = displayHeight > 0 ? min(displayHeight, height) : height
-            let sx = CGFloat(width) / source.extent.width
-            let sy = CGFloat(shownHeight) / source.extent.height
-            let gapY = height - shownHeight
-            if !loggedFit {
-                loggedFit = true
-                onLog("画面适配：CarPlay 送来 \(Int(source.extent.width))×\(Int(source.extent.height))，"
-                      + "编码 \(width)×\(height)，可视 \(shownHeight) 行，纵向缩放 \(String(format: "%.3f", sy))")
-            }
-            if abs(sx - sy) <= 0.035 {
-                let scaled = source.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                var canvas = scaled.transformed(by: CGAffineTransform(translationX: 0,
-                                                                     y: CGFloat(gapY)))
-                if gapY > 0, scaled.extent.height >= 1 {
-                    // 取缩放后图像的底边一行（CI 坐标原点在左下），纵向拉伸填满下方填充区。
-                    let filler = scaled
-                        .cropped(to: CGRect(x: 0, y: 0, width: scaled.extent.width, height: 1))
-                        .transformed(by: CGAffineTransform(scaleX: 1, y: CGFloat(gapY)))
-                    canvas = canvas.composited(over: filler)
-                }
-                compositor.render(canvas.cropped(to: bounds), to: buffer, bounds: bounds,
-                                  colorSpace: CGColorSpaceCreateDeviceRGB())
-                return buffer
-            }
-            let scale = min(sx, sy)
-            let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let positioned = scaled.transformed(by: CGAffineTransform(
-                translationX: (CGFloat(width) - scaled.extent.width) / 2,
-                y: (CGFloat(height) - scaled.extent.height) / 2))
-            compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
-                              to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
-            return buffer
+            if CVPixelBufferGetWidth(image) == encodeWidth,
+               CVPixelBufferGetHeight(image) == encodeHeight { return image }
+            return try canvas.fittedImage(image, width: encodeWidth, height: encodeHeight)
         }
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
@@ -829,7 +659,7 @@ final class PandaOutput {
                 if self.link.isReversing() { return }
                 let (arrival, data) = self.lock.withLock { (self.latestArrival, self.lastDataUptime) }
                 let last = max(data, arrival)
-                let limit: TimeInterval = MediaPressureGuard.shared.isUnderPressure ? 60.0 : 6.0
+                let limit: TimeInterval = 6.0
                 guard last > 0, now - last > limit else { return }
                 let stalled = self.lock.withLock { () -> Bool in
                     if self.stallReported { return false }
@@ -865,6 +695,7 @@ final class PandaOutput {
             encoder?.invalidate()
             encoder = nil
             latest = nil
+            canvas.reset()
         }
     }
 }

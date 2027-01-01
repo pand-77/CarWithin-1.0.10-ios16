@@ -661,11 +661,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                !self.keepAlive.isRunning {
                 self.skippedLocalVideo = true; return
             }
-            if UIApplication.shared.applicationState == .background {
-                // 后台停喂本地预览层（车机链路在 NativeReceiver 先行消费，不影响投屏），
-                // 避免显示层 failed 反复要关键帧；回前台请求关键帧恢复。
-                self.skippedLocalVideo = true; return
-            }
             // 视图还没完成布局时先强制布局；仍为空也照常送帧，由渲染层等尺寸到位后显示。
             if self.videoSurface.bounds.isEmpty { self.view.layoutIfNeeded() }
             if self.videoSurface.bounds.isEmpty {
@@ -718,6 +713,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
         receiver.onFailure = { [weak self] in self?.handleReceiverFailure() }
+        receiver.onStallRestart = { [weak self] reason in self?.restartCarPlay(reason: reason) }
         controlBrowser.onLog = { [weak self] in self?.log($0) }
         sameDevice.onStage = { [weak self] message in
             guard let self, self.running, !self.displayedVideo else { return }
@@ -1397,10 +1393,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onProjectionVideoReady = { [weak self] in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-            self.restartTimestamps = []; self.receiverFailureRestarts = 0; self.autoRestarts = 0; self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
+            self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
             self.updateProjectionActivity("video")
         }
-        receiver.onStallRestart = { [weak self] reason in self?.restartCarPlay(reason: reason) }
         receiver.onListening = { [weak self] port in
             guard let self, self.running, self.localStartupID == startupID else { return }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
@@ -1492,16 +1487,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func handleReceiverFailure() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running else { return }
-            if UIApplication.shared.applicationState == .background {
-                // 后台整段重建起不来（1.48 日志：DefunctConnection 后重启循环）：
-                // 先抢保活，重启推迟到回前台，会话链路尽量原地保留。
-                if self.keepAliveSwitch.isOn { self.keepAlive.start() }
-                self.pendingRestartReason = CWL("接收器中断，原地重建")
-                self.log(CWL("接收器中断：后台不整段重启，已抢保活，回前台自动恢复"))
+            if UIApplication.shared.applicationState == .background && !self.keepAlive.isRunning {
+                self.log(CWL("接收器中断：后台且没有音频保持，停止投屏"))
+                self.stop()
                 return
             }
-            guard self.restartWindowAllows() else {
-                self.log(CWL("接收器中断过于频繁，稍后再自动恢复"))
+            guard self.receiverFailureRestarts < 3 else {
+                self.log(CWL("接收器连续中断 3 次，停止投屏等用户处理"))
+                self.stop()
                 return
             }
             self.receiverFailureRestarts += 1
@@ -1602,9 +1595,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 锁屏/退到后台只剩静音保活一条命：start() 在已运行时就是一次主动抢回，
         // 不等两秒轮询。本地解码必须继续，一旦停掉接收端就不再消费视频流，车机几十秒内就卡住。
         if keepAliveSwitch.isOn { keepAlive.start() }
-        // 按 mini-1.5：退后台不弹小窗；本地解码不停（停了接收端不再消费
-        // 视频流，车机画面定格），静音保活维持会话。
-        skippedLocalVideo = true
     }
     @objc private func becameActive() {
         refreshNetworkAddresses()
@@ -1621,12 +1611,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     // MARK: Follow the head unit
 
-    private var restartTimestamps: [Date] = []
-    private func restartWindowAllows() -> Bool { let now = Date(); restartTimestamps = restartTimestamps.filter { now.timeIntervalSince($0) < 600 }; guard restartTimestamps.count < 6 else { return false }; restartTimestamps.append(now); return true }
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false) {
         guard running, !userStopped else { return }
         if forPerformance {
-            guard restartWindowAllows() else { log(CWL("自动重启过于频繁，稍后再试")); return }
+            guard autoRestarts < 2 else { return }
             autoRestarts += 1
         }
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
@@ -1637,7 +1625,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // App 随即被挂起，1.5 秒后的重启动作永远执行不到。
         // （旧默认 preserving=false，倒车/卡死重启在后台直接把自己掐死。）
         stop(keepVehicleNavigation: keepVehicleNavigation,
-             preservingBackgroundAudio: preservingBackgroundAudio || keepAlive.wantsBackgroundAudio,
+             preservingBackgroundAudio: preservingBackgroundAudio || keepAlive.isRunning,
              preservingProjectionActivity: true)
         let restartID = UUID()
         localStartupID = restartID
@@ -1696,14 +1684,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         guard running else { return }
-        // 1.5 原实现没有 beginBackgroundTask 断言：前台已提前启动静音保活，
-        // willResignActive 已抢回音频会话，这里只做最后一次失败重试。
+        // willResignActive may have failed to start it (e.g. the session was busy); try once more
+        // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
-        if canRunInBackground || keepAlive.wantsBackgroundAudio {
+        if canRunInBackground {
             log(CWL("App 已进入后台，静音保活在跑，CarPlay 继续运行"))
         } else {
-            // 保活真没跑起来就别硬撑后台：挂起后会话必死，干净停止。
-            log(CWL("App 已进入后台且保活未运行，iOS 会挂起 App，已停止 CarPlay"))
+            log(CWL("App 已进入后台且静音保活未运行，iOS 会挂起 App，已停止 CarPlay"))
             stop()
         }
     }
@@ -1943,7 +1930,7 @@ extension ReceiverViewController {
             declareToggle.isOn = UserDefaults.standard.bool(forKey: Self.pandaDeclareAudioKey)
             declareToggle.addTarget(self, action: #selector(pandaDeclareAudioToggleChanged(_:)), for: .valueChanged)
             return [
-                SettingsSection(CWL("声音输出"), footer: CWL("画面走 PXC 链路，声音默认经蓝牙 A2DP 到车机音响。运行中如需切换请先停止投屏。"), outputRows),
+                SettingsSection(CWL("声音输出"), footer: CWL("画面走车机链路，声音默认经蓝牙 A2DP 到车机音响。运行中如需切换请先停止投屏。"), outputRows),
                 SettingsSection(CWL("声音设备与自检"), footer: CWL("点「声音设备与测试音」打开上游声音面板：点右侧图标可直接选已配对的车机蓝牙；面板里的「声音测试」会播放 10 秒 440Hz 提示音，用来确认投屏时车机蓝牙通路有没有声音。"), [
                     .action(CWL("声音设备与测试音"), icon: ("headphones", .systemOrange)) { [unowned self] in
                         self.presentAudioRoutePanel()

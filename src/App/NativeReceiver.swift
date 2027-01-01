@@ -5,8 +5,6 @@ import Network
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
-    /// 监听失败原地重建的连续次数（就绪清零），防无限重建空转。
-    private var listenerRebuilds = 0
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -94,8 +92,8 @@ final class NativeReceiver {
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
-                // 车机握手与传输改用新包 PXC 协议（10922 信令、10921 控制、10920 视频、10930 探测）；
-                // 画面尺寸/帧率/码率仍取 1.5 的 pandaProfile / pandaFrameRate / outputBitrate 设置。
+                // 端口协议用现在的好版本 PXC/ECP（10922 信令、10921 控制、10920 视频、10930 探测）；
+                // 保活与画面参数按 1.5（码率/帧率/编码档位取 1.5 设置，默认 6 Mbit/s）。
                 let manualIP = configuration.pandaAutomaticAddress ? nil : target
                 let candidates = PxcConnection.dashboardAddresses(
                     localAddresses: ReceiverConfiguration.localIPv4Addresses(), manual: manualIP)
@@ -107,6 +105,7 @@ final class NativeReceiver {
                     label: "熊猫 8 寸")
                 self.panda.start(localAddress: configuration.address, targetAddresses: candidates,
                     phone: phone, profile: profile,
+                    encodeProfile: configuration.pandaEncodeProfile,
                     onState: { [weak self] in self?.onPandaState?($0) },
                     onLog: { [weak self] in self?.log($0) },
                     onInput: configuration.pandaHandlebarInput ? { [weak self, token = self.generation] event in
@@ -149,7 +148,6 @@ final class NativeReceiver {
                 guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                 switch state {
                 case .ready:
-                    self.listenerRebuilds = 0
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
@@ -170,26 +168,7 @@ final class NativeReceiver {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
                         self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-                    } else {
-                        // 监听器失败 / -65569 DefunctConnection 只原地重建监听，
-                        // 禁止拆 iAP2 与 CarPlay 会话整段重启：已有控制/媒体会话
-                        // 原地保留，监听恢复后新连接照常进来。退避重建，上限后才上报。
-                        self.listenerRebuilds += 1
-                        self.log(CWL("监听器失败：{1}；原地重建监听（第 {2} 次），不拆 CarPlay 会话",
-                                     [String(describing: error.localizedDescription),
-                                      String(describing: self.listenerRebuilds)]))
-                        candidate.cancel(); self.listener = nil
-                        guard self.listenerRebuilds <= 10 else {
-                            self.fail(CWL("监听器连续重建失败"))
-                            return
-                        }
-                        let delay = min(0.5 * Double(self.listenerRebuilds), 3.0)
-                        self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-                            guard let self, self.generation == generation, self.listener == nil else { return }
-                            self.listen(configuration: configuration, identity: identity,
-                                        port: port, onReady: onReady)
-                        }
-                    }
+                    } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
                 default: break
                 }
             }
@@ -371,7 +350,7 @@ final class NativeReceiver {
     }
     private func stopOnQueue() {
         pandaConfirmHeld = false
-        generation = UUID(); listener?.cancel(); listener = nil; listenerRebuilds = 0
+        generation = UUID(); listener?.cancel(); listener = nil
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
         diagnosticCPU = NativeReceiver.cpuTime()

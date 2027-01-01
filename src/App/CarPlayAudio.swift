@@ -5,7 +5,7 @@ import CryptoKit
 import Darwin
 import Network
 
-private final class AudioDatagramPort {
+final class AudioDatagramPort {
     let port: UInt16
     private var source: DispatchSourceRead?
     var onPacket: ((Data) -> Void)?
@@ -43,10 +43,10 @@ private final class AudioDatagramPort {
 }
 
 final class CarPlayAudio {
-    /// 只宣告能力、不真的出声：熊猫模式的 iOS 16 适配要求 /info 里带音频能力（否则 iPhone
-    /// 不给屏幕流），但我们不需要把声音放出来。置真后音频包照常解密、解码、统计，
-    /// 解出来的 PCM 直接丢弃，绝不启动 AVAudioEngine、绝不改 AVAudioSession 路由。
+    /// 宣告音频兼容开关：置真后音频包照常解密解码统计，PCM 直接丢弃，不启动引擎不改路由。
     static var silentPlayback = false
+    /// 声音设置页的选择（默认车机蓝牙，与 1.5 的 allowBluetoothA2DP 路由一致）。
+    static var prefersCarBluetooth = false
     let dataPort: UInt16
     let controlPort: UInt16
     let format: ReceiverAudioFormat
@@ -83,8 +83,6 @@ final class CarPlayAudio {
     private static var playingStreams = 0
     #if os(iOS)
     private static var hasSpeakerOverride = false
-    /// 用户选择「车机蓝牙」时，CarPlay 伴音经 A2DP 送到车机音响，不再强制回落到 iPhone 扬声器。
-    static var prefersCarBluetooth = false
     #endif
     var onLog: ((String) -> Void)?
     var onBrowserAudio: ((AVAudioPCMBuffer, UInt64) -> Void)?
@@ -111,7 +109,6 @@ final class CarPlayAudio {
             if let lastTimestamp, Int32(bitPattern: packet.timestamp &- lastTimestamp) <= 0 { latePackets += 1; return }
             lastTimestamp = packet.timestamp
             guard let buffer = try decoder.decode(packet.samples) else { return }
-            // 静默模式：只维持解码状态与统计，不出声。
             if Self.silentPlayback { return }
             if let onBrowserAudio {
                 onBrowserAudio(buffer, browserTimestamp(packet.timestamp, arrival: arrival))
@@ -125,36 +122,21 @@ final class CarPlayAudio {
                 retryPlaybackAt = now + 0.5
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
-                let wantsCarBluetooth = Self.prefersCarBluetooth
-                let bluetoothRoute = session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP })
-                let needsDuplexCategory = microphone != nil || (Self.hasSpeakerOverride && !wantsCarBluetooth)
-                var options: AVAudioSession.CategoryOptions = needsDuplexCategory ? [.defaultToSpeaker] : []
-                if wantsCarBluetooth { options.insert(.allowBluetoothA2DP) }
+                // 只有真要麦克风的流（Siri/通话回传）才用双工类别；纯播放流保持 .playback。
+                // 同机 CarPlay 下把 .playback 提成 .playAndRecord 再 override 到扬声器，会直接 -50。
+                let needsDuplexCategory = microphone != nil
+                // 方案 A：纯播放流申请 A2DP，CarPlay 音频跟随系统路由（车机 CarAudio / 蓝牙 A2DP），
+                // 手机自己的音乐也才能继续走蓝牙送到车机。
+                var options: AVAudioSession.CategoryOptions = needsDuplexCategory ? [.defaultToSpeaker] : [.allowBluetoothA2DP]
                 if BackgroundKeepAlive.holdsAudioSession { options.insert(.mixWithOthers) }
                 let category: AVAudioSession.Category = needsDuplexCategory ? .playAndRecord : .playback
                 if session.category != category || session.mode != .default || session.categoryOptions != options {
                     try session.setCategory(category, mode: .default, options: options)
                 }
                 try session.setActive(true)
-                if session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) && bluetoothRoute {
-                    onLog?(CWL("CarPlay 伴音走车机蓝牙（A2DP），车机音响出声"))
-                } else if session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) && wantsCarBluetooth {
-                    onLog?(CWL("未检测到已连接的车机蓝牙，先用 iPhone 扬声器；配对车机蓝牙后重新启动 CarPlay"))
-                } else if session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) {
-                    // In the same-device session CarAudio is our own virtual CarPlay receiver.
-                    // Feeding decoded audio back into that route leaves the physical speaker silent.
-                    if session.category != .playAndRecord {
-                        try session.setCategory(.playAndRecord, mode: .default, options: options.union(.defaultToSpeaker))
-                    }
-                    do {
-                        try session.overrideOutputAudioPort(.speaker)
-                        Self.hasSpeakerOverride = true
-                        onLog?(CWL("本机音频避开 CarPlay 路由，改用 iPhone 扬声器"))
-                    } catch {
-                        Self.deactivateSessionIfIdle()
-                        throw error
-                    }
-                }
+                // 方案 A：不再 override 到扬声器，否则整条 A2DP 通路会被系统降级，
+                // 手机自己的音乐也就送不到车机了。这里只记录实际落到的路由。
+                onLog?(CWL("CarPlay 音频跟随系统路由：{1}", [String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", "))]))
                 #endif
                 let engine: AVAudioEngine
                 if let existing = self.engine { engine = existing }
@@ -378,7 +360,7 @@ private final class NativeMicrophone {
             }
         }
         #else
-        onLog?(CWL("麦克风采集需要使用 iPhone/iPad 目标"))
+        onLog?(CWL("麦克风采集需要使用 iPhone 目标"))
         #endif
     }
     private func beginCapture() {

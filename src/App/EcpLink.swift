@@ -20,7 +20,7 @@ final class EcpLink: PandaCastLink {
     private let condition = NSCondition()
 
     private var session: ECPSession?
-    private var size = PxcConnection.MediaSize(width: 1024, height: 512, fps: 30)
+    private var size = PxcConnection.MediaSize(width: 1024, height: 496, fps: 30)
     private var canvasReady = false
     private var frameRequested = false
     private var forceKeyOnce = true
